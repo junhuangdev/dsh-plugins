@@ -283,10 +283,9 @@ function timestampMs(value) {
 
 function commandCodeAllowance(planId) {
   if (typeof planId !== 'string' || !planId) return null
-  if (Number.isFinite(COMMANDCODE_MONTHLY_ALLOWANCES[planId])) return COMMANDCODE_MONTHLY_ALLOWANCES[planId]
-  const match = Object.entries(COMMANDCODE_MONTHLY_ALLOWANCES)
-    .find(([plan]) => planId.startsWith(`${plan}-`))
-  return match ? match[1] : null
+  return Object.hasOwn(COMMANDCODE_MONTHLY_ALLOWANCES, planId)
+    ? COMMANDCODE_MONTHLY_ALLOWANCES[planId]
+    : null
 }
 
 function commandCodeWindow(raw) {

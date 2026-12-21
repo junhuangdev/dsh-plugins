@@ -1357,6 +1357,7 @@ window.__ModuleLoader__.load({
   line-height: 1.45;
 }
 .dsh-quota-watch-c-strip-metrics { display: inline-flex; align-items: baseline; min-width: 0; white-space: nowrap; }
+.dsh-quota-watch-c-strip-compact { display: none; align-items: baseline; min-width: 0; white-space: nowrap; }
 .dsh-quota-watch-c-strip-item { display: inline-flex; align-items: baseline; margin-right: 12px; white-space: nowrap; }
 .dsh-quota-watch-c-strip-item:last-child { margin-right: 0; }
 .dsh-quota-watch-c-strip-used { margin-right: 3px; color: var(--dsw-alias-label-secondary); font-size: 10.5px; }
@@ -1380,6 +1381,10 @@ window.__ModuleLoader__.load({
   .dsh-quota-watch-c-tokens-head { align-items: flex-start; flex-direction: column; gap: 2px; }
   .dsh-quota-watch-c-card-value { font-size: 26px; }
   .dsh-quota-watch-c-balance-value { font-size: 32px; }
+}
+@container dsh-quota-watch (max-width: 420px) {
+  .dsh-quota-watch-c-strip-full { display: none; }
+  .dsh-quota-watch-c-strip-compact { display: inline-flex; }
 }
 `
 
@@ -1633,7 +1638,7 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         if (!open || !tokenFeed || !providerId) return
         void tokenFeed.refresh()
-      }, [open, tokenFeed, providerId, feedState.receivedAt])
+      }, [open, tokenFeed, feedState.receivedAt])
 
       useEffect(() => {
         if (!open) return undefined
@@ -1719,8 +1724,13 @@ window.__ModuleLoader__.load({
           h('span', { key: 'divider', className: 'dsh-quota-watch-divider' }),
           h(
             'span',
-            { key: 'metrics', className: 'dsh-quota-watch-c-strip-metrics' },
+            { key: 'metrics-full', className: 'dsh-quota-watch-c-strip-metrics dsh-quota-watch-c-strip-full' },
             windowStates.map((state) => h(StripWindowItem, { key: state.def.key, state, tr })),
+          ),
+          h(
+            'span',
+            { key: 'metrics-compact', className: 'dsh-quota-watch-c-strip-metrics dsh-quota-watch-c-strip-compact' },
+            worst ? h(StripWindowItem, { state: worst, tr }) : null,
           ),
         )
       } else if (kind === 'balance') {

@@ -1028,7 +1028,7 @@ const { __test: hostTest } = await import('../index.js')
     data: { planId: 'individual-goat', currentPeriodEnd: '2027-01-21T08:43:44.000Z' },
   }
   assert.equal(hostTest.commandCodeAllowance('individual-goat'), 70)
-  assert.equal(hostTest.commandCodeAllowance('individual-goat-yearly'), 70)
+  assert.equal(hostTest.commandCodeAllowance('individual-goat-yearly'), null)
   assert.equal(hostTest.commandCodeAllowance('individual-goatx'), null)
   assert.equal(hostTest.commandCodeAllowance(null), null)
   assert.equal(hostTest.commandCodeWindow({ used: 1, cap: 0 }), null)

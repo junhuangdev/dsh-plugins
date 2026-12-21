@@ -18,7 +18,7 @@ https://github.com/junhuangdev/dsh-plugins/tree/main/plugins/dsh-quota-board
 先读里面的 README，确认当前版本接口，再安装到我的 profile，并说明怎么验收、怎么卸载。
 ```
 
-每个插件的来源是仓库里的独立子目录；它不属于另一个独立仓库。安装、更新或卸载前请让 DSH 读该插件的 README 和许可证。
+每个插件在本仓库内有唯一源码主副本；插件安装后由本机 DSH profile 引用。安装、更新或卸载前请让 DSH 读该插件的 README 和许可证。
 
 ## 许可证
 

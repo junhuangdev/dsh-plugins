@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "API quota",
-    "description": "A quiet one-row strip above the composer shows the current model provider's remaining quota for the 5-hour, weekly and monthly windows, plus the DeepSeek official account balance. Click to expand the full quota overview in place. Only official provider usage data and account balance are shown — local token counts are never presented as quota."
+    "description": "One quiet row above the composer summarizes the current model provider: Command Code GOAT and OpenCode Go show used percentages for the 5-hour, weekly and monthly windows, while DeepSeek official shows recharge and bonus balances. Click to expand in place: quota windows with amounts and reset times, or balance cards; below them, local DSH token usage including cache reads."
   }
 }

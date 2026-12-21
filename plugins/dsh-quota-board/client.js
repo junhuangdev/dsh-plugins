@@ -7,6 +7,7 @@ window.__ModuleLoader__.load({
 
     const NS = 'quota-board'
     const DATA_URL = '/quota-board/data.json'
+    const TOKENS_URL = '/quota-board/tokens.json'
     const SIGNAL_URL = '/quota-board/events'
     const SIGNAL_EVENT = 'quota-changed'
     const REFRESH_MS = 30 * 60 * 1000
@@ -34,7 +35,30 @@ window.__ModuleLoader__.load({
         accountBadge: '账号',
         planBadge: '套餐',
         balance: '余额',
-        fiveHourShort: '5小时',
+        currentProvider: '当前服务商',
+        providerDetails: '服务商明细',
+        switchProviders: '切换查看服务商',
+        switchHint: '仅查看，不改当前模型',
+        currentModelShort: '当前模型',
+        officialQuota: '官方额度',
+        accountBalance: '账户余额',
+        quotaWindowSubtitle: '5 小时 / 周 / 月额度',
+        balanceSubtitle: '账号余额 · 充值余额与赠金余额',
+        usedWord: '已用',
+        usedStrip: '已用 {n}%',
+        usedValue: '已用 {n}%',
+        remainingValue: '还剩 {n}%',
+        tokenTitle: '本机 Token 用量',
+        tokenScope: '累计 · 含缓存读取',
+        tokenCalls: '{n} 次调用',
+        tokenInput: '输入',
+        tokenOutput: '输出',
+        tokenCacheRead: '缓存读取',
+        tokenNotice: '只计本机 DSH 会话；服务商账单可能包含其他客户端。',
+        tokenLoading: '正在读取本机 Token 统计…',
+        tokenUnavailable: '本机 Token 统计暂不可用',
+        tokenStale: '本机 Token 刷新失败，显示上次结果',
+        fiveHourShort: '5 小时',
         weekShort: '周',
         monthShort: '月',
         fiveHourLabel: '5 小时额度',
@@ -81,6 +105,29 @@ window.__ModuleLoader__.load({
         accountBadge: 'Account',
         planBadge: 'Plan',
         balance: 'Balance',
+        currentProvider: 'Current provider',
+        providerDetails: 'Provider details',
+        switchProviders: 'Switch provider to inspect',
+        switchHint: 'Viewing only · model unchanged',
+        currentModelShort: 'Current model',
+        officialQuota: 'Official quota',
+        accountBalance: 'Account balance',
+        quotaWindowSubtitle: '5-hour / weekly / monthly quota',
+        balanceSubtitle: 'Account balance · recharge and bonus',
+        usedWord: 'used',
+        usedStrip: '{n}% used',
+        usedValue: '{n}% used',
+        remainingValue: '{n}% left',
+        tokenTitle: 'Local token usage',
+        tokenScope: 'Cumulative · incl. cache reads',
+        tokenCalls: '{n} calls',
+        tokenInput: 'Input',
+        tokenOutput: 'Output',
+        tokenCacheRead: 'Cache reads',
+        tokenNotice: 'Local DSH sessions only; provider billing may include other clients.',
+        tokenLoading: 'Reading local token usage…',
+        tokenUnavailable: 'Local token usage is unavailable',
+        tokenStale: 'Local token refresh failed — showing last result',
         fiveHourShort: '5h',
         weekShort: 'Weekly',
         monthShort: 'Monthly',
@@ -143,6 +190,52 @@ window.__ModuleLoader__.load({
       if (remaining <= 0) return 'danger'
       if (remaining <= 20) return 'warn'
       return 'ok'
+    }
+
+    function toneForUsed(used) {
+      if (typeof used !== 'number' || !Number.isFinite(used)) return 'ok'
+      if (used >= 100) return 'danger'
+      if (used >= 80) return 'warn'
+      return 'ok'
+    }
+
+    function compactTokens(value, reference = value) {
+      const n = Number(value)
+      const ref = Number(reference)
+      if (!Number.isFinite(n) || n < 0 || !Number.isFinite(ref)) return '—'
+      const units = ref >= 1e9
+        ? { divisor: 1e9, suffix: 'B' }
+        : ref >= 1e6
+          ? { divisor: 1e6, suffix: 'M' }
+          : ref >= 1e3
+            ? { divisor: 1e3, suffix: 'K' }
+            : { divisor: 1, suffix: '' }
+      if (units.divisor === 1) return String(Math.round(n))
+      return `${(n / units.divisor).toFixed(3).replace(/\.?0+$/, '')}${units.suffix}`
+    }
+
+    function tokenNumbers(providerId, data) {
+      if (!data || !Array.isArray(data.providers)) return null
+      const entry = data.providers.find((candidate) => candidate && candidate.id === providerId) || {}
+      const number = (key) => {
+        const value = Number(entry[key])
+        return Number.isFinite(value) && value >= 0 ? value : 0
+      }
+      const input = number('input')
+      const output = number('output')
+      const cacheRead = number('cacheRead')
+      const total = Number.isFinite(Number(entry.total)) ? Number(entry.total) : input + output + cacheRead
+      return { calls: number('calls'), input, output, cacheRead, total }
+    }
+
+    function windowAmountText(entry) {
+      const amount = entry && entry.amount
+      if (!amount || typeof amount !== 'object') return null
+      const used = Number(amount.used)
+      const limit = Number(amount.limit)
+      if (!Number.isFinite(used) || !Number.isFinite(limit)) return null
+      const currency = amount.currency || 'USD'
+      return `${money({ currency, balance: used })} / ${money({ currency, balance: limit })}`
     }
 
     function durationParts(resetsAt, now) {
@@ -515,6 +608,60 @@ window.__ModuleLoader__.load({
       }
     }
 
+    function createTokenFeed(options = {}) {
+      const fetchImpl = options.fetchImpl || ((url, init) => fetch(url, init))
+      const now = options.now || (() => Date.now())
+      let snapshot = { status: 'idle', data: null, error: null, receivedAt: 0 }
+      let inFlight = null
+      const listeners = new Set()
+
+      function notify() {
+        for (const listener of [...listeners]) listener()
+      }
+
+      async function load() {
+        try {
+          const init = { cache: 'no-store' }
+          if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+            init.signal = AbortSignal.timeout(FETCH_TIMEOUT_MS)
+          }
+          const response = await fetchImpl(TOKENS_URL, init)
+          if (!response.ok) throw new Error(`HTTP ${response.status}`)
+          const data = await response.json()
+          if (!data || !Array.isArray(data.providers)) throw new Error('Token 统计返回结构无法识别')
+          snapshot = { status: 'ok', data, error: null, receivedAt: now() }
+        } catch (error) {
+          snapshot = {
+            ...snapshot,
+            status: 'error',
+            error: String((error && error.message) || error),
+          }
+        } finally {
+          inFlight = null
+          notify()
+        }
+        return snapshot
+      }
+
+      function refresh() {
+        if (inFlight) return inFlight
+        inFlight = load()
+        return inFlight
+      }
+
+      function subscribe(listener) {
+        listeners.add(listener)
+        return () => listeners.delete(listener)
+      }
+
+      return {
+        getSnapshot: () => snapshot,
+        subscribe,
+        refresh,
+        dispose() { listeners.clear() },
+      }
+    }
+
     function formatClock(timestamp, lang) {
       if (!timestamp) return '—'
       try {
@@ -837,6 +984,403 @@ window.__ModuleLoader__.load({
   .dsh-quota-watch-chevron { transition: none; }
   .dsh-quota-watch-panel { animation: none; }
 }
+
+/* v0.5 C-layout: three quota windows, or two balance cards, above local tokens. */
+.dsh-quota-watch-gauge {
+  --quota-used: 0;
+  background: conic-gradient(var(--quota-tone) calc(var(--quota-used) * 1%), var(--dsw-alias-border-l3) 0);
+}
+.dsh-quota-watch-panel {
+  width: min(590px, 100%);
+  max-width: min(590px, calc(100vw - 24px));
+  border-radius: 18px;
+}
+.dsh-quota-watch-c-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 18px 20px 12px;
+}
+.dsh-quota-watch-c-heading { min-width: 0; }
+.dsh-quota-watch-c-eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: .03em;
+}
+.dsh-quota-watch-c-dot {
+  width: 5px;
+  height: 5px;
+  flex: none;
+  border-radius: 999px;
+  background: var(--dsw-alias-state-success-primary);
+}
+.dsh-quota-watch-c-title {
+  margin: 6px 0 0;
+  color: var(--dsw-alias-label-primary);
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -.01em;
+}
+.dsh-quota-watch-c-sub {
+  margin-top: 5px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  line-height: 1.35;
+}
+.dsh-quota-watch-c-head-side {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  flex: none;
+  padding-top: 2px;
+}
+.dsh-quota-watch-c-head-side .dsh-quota-watch-stale-tag { margin-left: 0; }
+.dsh-quota-watch-c-tag {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  margin-top: 2px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  color: var(--quota-normal-tone);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
+  font-size: 10px;
+  font-weight: 650;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.dsh-quota-watch-c-tabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  padding: 0 20px 13px;
+}
+.dsh-quota-watch-c-tablist {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  min-width: 0;
+  padding: 3px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 10px;
+  background: var(--dsw-alias-bg-layer-2);
+}
+.dsh-quota-watch-c-tab {
+  appearance: none;
+  padding: 5px 9px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.dsh-quota-watch-c-tab:hover {
+  color: var(--dsw-alias-label-primary);
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 72%, transparent);
+}
+.dsh-quota-watch-c-tab[aria-pressed="true"] {
+  color: var(--quota-normal-tone);
+  background: var(--dsw-alias-bg-overlay);
+  box-shadow: var(--dsw-shadow-lv1);
+}
+.dsh-quota-watch-c-tab:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+.dsh-quota-watch-c-switch-hint {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 10px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.dsh-quota-watch-c-windows {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  padding: 0 20px 15px;
+}
+.dsh-quota-watch-c-window {
+  --quota-tone: var(--quota-normal-tone);
+  min-width: 0;
+  padding: 12px 13px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 70%, transparent);
+}
+.dsh-quota-watch-c-window.is-warn {
+  --quota-tone: var(--quota-warn-tone);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 23%, var(--dsw-alias-border-l1));
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 6%, var(--dsw-alias-bg-layer-1));
+}
+.dsh-quota-watch-c-window.is-danger {
+  --quota-tone: var(--quota-danger-tone);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 23%, var(--dsw-alias-border-l1));
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 5%, var(--dsw-alias-bg-layer-1));
+}
+.dsh-quota-watch-c-window.is-empty { background: transparent; }
+.dsh-quota-watch-c-card-label {
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.35;
+}
+.dsh-quota-watch-c-card-main {
+  display: flex;
+  align-items: baseline;
+  margin-top: 6px;
+  white-space: nowrap;
+}
+.dsh-quota-watch-c-card-used {
+  margin-right: 5px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 10.5px;
+  font-weight: 550;
+}
+.dsh-quota-watch-c-card-value {
+  color: var(--quota-tone);
+  font-size: 30px;
+  font-weight: 710;
+  line-height: 1.05;
+  letter-spacing: -.04em;
+  font-variant-numeric: tabular-nums;
+}
+.dsh-quota-watch-c-card-unit {
+  margin-left: 1px;
+  font-size: 12px;
+  font-weight: 650;
+}
+.dsh-quota-watch-c-card.is-empty .dsh-quota-watch-c-card-value {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 20px;
+}
+.dsh-quota-watch-c-track {
+  height: 6px;
+  margin-top: 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--dsw-alias-border-l2);
+}
+.dsh-quota-watch-c-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--quota-tone);
+  transition: width .22s ease;
+}
+.dsh-quota-watch-c-card-note,
+.dsh-quota-watch-c-card-reset {
+  margin-top: 8px;
+  overflow: hidden;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 10.5px;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dsh-quota-watch-c-card-reset { margin-top: 3px; }
+.dsh-quota-watch-c-window.is-empty .dsh-quota-watch-c-card-reset { margin-top: 12px; }
+.dsh-quota-watch-c-balances {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+  gap: 10px;
+  padding: 0 20px 15px;
+}
+.dsh-quota-watch-c-balance {
+  min-width: 0;
+  padding: 14px 15px;
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-state-business-primary) 18%, var(--dsw-alias-border-l1));
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 72%, transparent);
+}
+.dsh-quota-watch-c-balance.is-bonus { border-color: var(--dsw-alias-border-l1); }
+.dsh-quota-watch-c-balance-label {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  font-weight: 650;
+}
+.dsh-quota-watch-c-balance-value {
+  margin-top: 5px;
+  overflow-wrap: anywhere;
+  color: var(--dsw-alias-label-primary);
+  font-size: 36px;
+  font-weight: 720;
+  line-height: 1.05;
+  letter-spacing: -.035em;
+  font-variant-numeric: tabular-nums;
+}
+.dsh-quota-watch-c-balance.is-recharge .dsh-quota-watch-c-balance-value { color: var(--quota-normal-tone); }
+.dsh-quota-watch-c-error {
+  padding: 0 20px 16px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.dsh-quota-watch-c-tokens {
+  margin: 0 20px 15px;
+  padding: 12px 14px 10px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 58%, transparent);
+}
+.dsh-quota-watch-c-tokens-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.dsh-quota-watch-c-tokens-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  font-weight: 680;
+}
+.dsh-quota-watch-c-tokens-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  flex: none;
+  border-radius: 5px;
+  color: var(--quota-normal-tone);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 14%, transparent);
+  font-size: 9px;
+  font-weight: 800;
+  line-height: 1;
+}
+.dsh-quota-watch-c-tokens-scope {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+.dsh-quota-watch-c-tokens-layout {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-top: 5px;
+}
+.dsh-quota-watch-c-tokens-main { min-width: 114px; }
+.dsh-quota-watch-c-tokens-total {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin-top: 4px;
+  white-space: nowrap;
+}
+.dsh-quota-watch-c-tokens-number {
+  color: var(--dsw-alias-label-primary);
+  font-size: 25px;
+  font-weight: 720;
+  line-height: 1.05;
+  letter-spacing: -.035em;
+  font-variant-numeric: tabular-nums;
+}
+.dsh-quota-watch-c-tokens-unit {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  font-weight: 600;
+}
+.dsh-quota-watch-c-tokens-calls {
+  margin-top: 4px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+.dsh-quota-watch-c-breakdown {
+  --quota-input-tone: var(--quota-normal-tone);
+  --quota-output-tone: var(--quota-warn-tone);
+  --quota-cache-tone: var(--dsw-alias-state-success-primary);
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0;
+  flex: 1;
+  min-width: 0;
+}
+.dsh-quota-watch-c-metric {
+  min-width: 0;
+  padding-left: 11px;
+  border-left: 2px solid var(--quota-metric-tone);
+}
+.dsh-quota-watch-c-metric.is-input { --quota-metric-tone: var(--quota-input-tone); }
+.dsh-quota-watch-c-metric.is-output { --quota-metric-tone: var(--quota-output-tone); }
+.dsh-quota-watch-c-metric.is-cache { --quota-metric-tone: var(--quota-cache-tone); }
+.dsh-quota-watch-c-metric-label {
+  display: block;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+.dsh-quota-watch-c-metric-value {
+  display: block;
+  margin-top: 2px;
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+  font-weight: 680;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+.dsh-quota-watch-c-tokens-note {
+  margin-top: 8px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 10px;
+  line-height: 1.45;
+}
+.dsh-quota-watch-c-tokens-empty {
+  margin-top: 10px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.dsh-quota-watch-c-tokens-stale {
+  margin-top: 4px;
+  color: var(--quota-warn-tone);
+  font-size: 10px;
+  line-height: 1.45;
+}
+.dsh-quota-watch-c-strip-metrics { display: inline-flex; align-items: baseline; min-width: 0; white-space: nowrap; }
+.dsh-quota-watch-c-strip-item { display: inline-flex; align-items: baseline; margin-right: 12px; white-space: nowrap; }
+.dsh-quota-watch-c-strip-item:last-child { margin-right: 0; }
+.dsh-quota-watch-c-strip-used { margin-right: 3px; color: var(--dsw-alias-label-secondary); font-size: 10.5px; }
+.dsh-quota-watch-c-strip-value { color: var(--dsw-alias-label-primary); font-size: 12px; font-weight: 690; font-variant-numeric: tabular-nums; }
+.dsh-quota-watch-c-strip-item.is-warn .dsh-quota-watch-c-strip-value { color: var(--quota-warn-tone); }
+.dsh-quota-watch-c-strip-item.is-danger .dsh-quota-watch-c-strip-value { color: var(--quota-danger-tone); }
+.dsh-quota-watch-c-strip-item.is-empty .dsh-quota-watch-c-strip-value { color: var(--dsw-alias-label-secondary); }
+.dsh-quota-watch-c-strip-coin-label { margin-right: 4px; color: var(--dsw-alias-label-secondary); font-size: 11.5px; }
+.dsh-quota-watch-c-strip-coin-value { color: var(--dsw-alias-label-primary); font-size: 12px; font-weight: 680; font-variant-numeric: tabular-nums; }
+.dsh-quota-watch-panel > .dsh-quota-watch-panel-foot { padding: 9px 20px; }
+@container dsh-quota-watch (max-width: 620px) {
+  .dsh-quota-watch-c-windows,
+  .dsh-quota-watch-c-balances { grid-template-columns: 1fr; }
+  .dsh-quota-watch-c-tokens-layout { align-items: flex-start; flex-direction: column; gap: 10px; }
+  .dsh-quota-watch-c-breakdown { width: 100%; }
+  .dsh-quota-watch-c-tokens-main { padding-left: 0; }
+  .dsh-quota-watch-foot-note { display: none; }
+  .dsh-quota-watch-c-strip-item { margin-right: 8px; }
+}
+@container dsh-quota-watch (max-width: 440px) {
+  .dsh-quota-watch-c-tokens-head { align-items: flex-start; flex-direction: column; gap: 2px; }
+  .dsh-quota-watch-c-card-value { font-size: 26px; }
+  .dsh-quota-watch-c-balance-value { font-size: 32px; }
+}
 `
 
     function buildWindowStates(provider, now, tr) {
@@ -844,59 +1388,23 @@ window.__ModuleLoader__.load({
         const entry = provider && provider.windows ? provider.windows[def.key] : null
         const value = remainingOfWindow(entry)
         if (!value) {
-          return { def, available: false, used: null, remaining: null, tone: 'empty', reset: tr('noWindowData'), note: '' }
+          return {
+            def, available: false, used: null, remaining: null, tone: 'empty',
+            reset: tr('noWindowData'), note: '', amount: null,
+          }
         }
         const exhausted = value.remaining === 0
         return {
           def,
           available: true,
           used: value.used,
-          remaining: value.remaining,
-          tone: value.tone,
+          remaining: 100 - value.used,
+          tone: toneForUsed(value.used),
           reset: resetPhrase(entry && entry.resetsAt, now, tr, exhausted) || tr('resetUnknown'),
           note: exhausted ? tr('exhausted') : '',
+          amount: windowAmountText(entry),
         }
       })
-    }
-
-    function summarizeOtherProvider(provider, now, tr) {
-      if (!provider || provider.active === false || HIDDEN_PROVIDER_IDS.has(provider.id)) return null
-      const kind = providerKind(provider)
-      if (kind === 'windows') {
-        const windowStates = buildWindowStates(provider, now, tr)
-        let worst = null
-        for (const state of windowStates) {
-          if (state.available && (!worst || state.remaining < worst.remaining)) worst = state
-        }
-        if (!worst) return null
-        return {
-          id: provider.id,
-          provider,
-          kind,
-          name: provider.name || provider.id,
-          windowStates,
-          worst,
-          stale: Boolean(provider.windowStale),
-          dataAt: provider.windowAt ?? null,
-        }
-      }
-      if (kind === 'balance') {
-        const groups = balanceGroups(provider.balance)
-        if (groups.length === 0) return null
-        const main = groups.find((group) => group.key === 'recharge') || null
-        return {
-          id: provider.id,
-          provider,
-          kind,
-          name: provider.name || provider.id,
-          groups,
-          main,
-          value: main ? main.value : null,
-          stale: Boolean(provider.balanceStale),
-          dataAt: provider.balanceAt ?? null,
-        }
-      }
-      return null
     }
 
     function Chevron() {
@@ -925,133 +1433,149 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function WindowStripItem({ state, tr, showNote = false }) {
+    const EMPTY_TOKEN_STATE = Object.freeze({ status: 'idle', data: null, error: null, receivedAt: 0 })
+
+    function subscribeEmptyTokens() {
+      return () => {}
+    }
+
+    function emptyTokenSnapshot() {
+      return EMPTY_TOKEN_STATE
+    }
+
+    function StripWindowItem({ state, tr }) {
       if (!state.available) {
         return h(
           'span',
-          { className: 'dsh-quota-watch-item is-empty' },
+          { className: 'dsh-quota-watch-c-strip-item is-empty' },
           h('span', { className: 'dsh-quota-watch-label' }, tr(state.def.shortKey)),
-          h('span', { className: 'dsh-quota-watch-value' }, tr('noValue')),
+          h('span', { className: 'dsh-quota-watch-c-strip-value' }, tr('noValue')),
         )
       }
-      const cls = `dsh-quota-watch-item${state.tone === 'ok' ? '' : ` is-${state.tone}`}`
       return h(
         'span',
-        { className: cls },
+        { className: `dsh-quota-watch-c-strip-item${state.tone === 'ok' ? '' : ` is-${state.tone}`}` },
         h('span', { className: 'dsh-quota-watch-label' }, tr(state.def.shortKey)),
+        h('span', { className: 'dsh-quota-watch-c-strip-used' }, tr('usedWord')),
         h(
           'span',
-          { className: 'dsh-quota-watch-value' },
-          String(state.remaining),
+          { className: 'dsh-quota-watch-c-strip-value' },
+          String(state.used),
           h('span', { className: 'dsh-quota-watch-unit' }, '%'),
         ),
-        state.tone === 'danger' && showNote ? h('span', { className: 'dsh-quota-watch-note' }, state.note) : null,
       )
     }
 
-    function WindowPanelRow({ state, tr }) {
-      const cls = `dsh-quota-watch-row${state.available ? (state.tone === 'ok' ? '' : ` is-${state.tone}`) : ' is-empty'}`
+    function WindowCard({ state, tr }) {
+      const note = state.available
+        ? state.amount || tr('remainingValue', { n: state.remaining })
+        : null
       return h(
         'div',
-        { className: cls },
+        { className: `dsh-quota-watch-c-window is-${state.available ? state.tone : 'empty'}` },
+        h('div', { className: 'dsh-quota-watch-c-card-label' }, tr(state.def.shortKey)),
         h(
           'div',
-          { className: 'dsh-quota-watch-row-head' },
-          h('span', { className: 'dsh-quota-watch-row-label' }, tr(state.def.labelKey)),
+          { className: 'dsh-quota-watch-c-card-main' },
           state.available
-            ? h(
-                'span',
-                { className: 'dsh-quota-watch-row-value' },
-                String(state.remaining),
-                h('span', { className: 'dsh-quota-watch-row-unit' }, '%'),
-              )
-            : h('span', { className: 'dsh-quota-watch-row-value' }, tr('noValue')),
+            ? [
+                h('span', { key: 'word', className: 'dsh-quota-watch-c-card-used' }, tr('usedWord')),
+                h('span', { key: 'value', className: 'dsh-quota-watch-c-card-value' }, String(state.used)),
+                h('span', { key: 'unit', className: 'dsh-quota-watch-c-card-unit' }, '%'),
+              ]
+            : h('span', { className: 'dsh-quota-watch-c-card-value' }, tr('noValue')),
         ),
         h(
           'div',
-          { className: 'dsh-quota-watch-track' },
-          h('i', {
-            className: 'dsh-quota-watch-fill',
-            style: { width: state.available ? `${state.remaining}%` : '0%' },
+          { className: 'dsh-quota-watch-c-track', 'aria-hidden': 'true' },
+          h('span', {
+            className: 'dsh-quota-watch-c-fill',
+            style: { width: `${state.available ? Math.min(100, Math.max(0, state.used)) : 0}%` },
           }),
         ),
-        h(
-          'div',
-          { className: 'dsh-quota-watch-row-foot' },
-          h('span', null, state.available ? (state.reset || '') : tr('noWindowData')),
-          h('span', null, state.available ? tr('usedPct', { n: state.used }) : ''),
-        ),
+        note ? h('div', { className: 'dsh-quota-watch-c-card-note' }, note) : null,
+        h('div', { className: 'dsh-quota-watch-c-card-reset' }, state.reset),
       )
     }
 
-    function OtherStripSummary({ item, tr }) {
-      if (item.kind === 'balance') {
-        return h(
-          'span',
-          { className: 'dsh-quota-watch-other is-balance' },
-          h('span', { className: 'dsh-quota-watch-other-name' }, item.name),
-          h('span', { className: 'dsh-quota-watch-word dsh-quota-watch-other-word' }, tr('balance')),
-          h('span', { className: 'dsh-quota-watch-other-value' }, item.value),
-        )
-      }
-      const worst = item.worst
+    function BalanceCards({ groups, tr }) {
       return h(
-        'span',
-        {
-          className: `dsh-quota-watch-other${worst.tone === 'ok' ? '' : ` is-${worst.tone}`}`,
-          title: item.stale ? tr('stale') : undefined,
-        },
-        h('span', { className: 'dsh-quota-watch-other-name' }, item.name),
-        h('span', { className: 'dsh-quota-watch-word dsh-quota-watch-other-word' }, tr('tightest')),
-        h(
-          'span',
-          { className: 'dsh-quota-watch-other-metric' },
-          h('span', { className: 'dsh-quota-watch-label' }, tr(worst.def.shortKey)),
-          h(
-            'span',
-            { className: 'dsh-quota-watch-value' },
-            String(worst.remaining),
-            h('span', { className: 'dsh-quota-watch-unit' }, '%'),
-          ),
-        ),
+        'div',
+        { className: 'dsh-quota-watch-c-balances' },
+        groups.map((group) => h(
+          'div',
+          { key: group.key, className: `dsh-quota-watch-c-balance is-${group.key}` },
+          h('div', { className: 'dsh-quota-watch-c-balance-label' }, tr(group.labelKey)),
+          h('div', { className: 'dsh-quota-watch-c-balance-value' }, group.value),
+        )),
       )
     }
 
-    function OtherPanelCard({ item, tr }) {
-      const badge = item.kind === 'balance' ? tr('accountBadge') : tr('planBadge')
+    function TokenUsageCard({ tokenInfo, tokenState, tr }) {
       const head = h(
         'div',
-        { className: 'dsh-quota-watch-other-card-head' },
-        h('span', { className: 'dsh-quota-watch-other-card-name' }, item.name),
-        h('span', { className: 'dsh-quota-watch-provider-pill' }, badge),
-        item.stale ? h(StaleTag, { tr }) : null,
+        { className: 'dsh-quota-watch-c-tokens-head' },
+        h(
+          'span',
+          { className: 'dsh-quota-watch-c-tokens-title' },
+          h('span', { className: 'dsh-quota-watch-c-tokens-icon', 'aria-hidden': 'true' }, 'T'),
+          tr('tokenTitle'),
+        ),
+        h('span', { className: 'dsh-quota-watch-c-tokens-scope' }, tr('tokenScope')),
       )
-      if (item.kind === 'balance') {
+      if (!tokenInfo) {
         return h(
           'div',
-          { className: 'dsh-quota-watch-other-card' },
+          { className: 'dsh-quota-watch-c-tokens' },
           head,
           h(
             'div',
-            { className: 'dsh-quota-watch-other-wallets' },
-            item.groups.map((group) => h(
-              'div',
-              { key: group.key, className: `dsh-quota-watch-other-wallet${group.key === 'bonus' ? ' is-bonus' : ''}` },
-              h('span', { className: 'dsh-quota-watch-other-wallet-label' }, tr(group.labelKey)),
-              h('span', { className: 'dsh-quota-watch-other-wallet-value' }, group.value),
-            )),
+            { className: 'dsh-quota-watch-c-tokens-empty' },
+            tokenState.status === 'error' ? tr('tokenUnavailable') : tr('tokenLoading'),
           ),
         )
       }
       return h(
         'div',
-        { className: 'dsh-quota-watch-other-card' },
+        { className: 'dsh-quota-watch-c-tokens' },
         head,
         h(
           'div',
-          { className: 'dsh-quota-watch-other-windows' },
-          item.windowStates.map((state) => h(WindowPanelRow, { key: state.def.key, state, tr })),
+          { className: 'dsh-quota-watch-c-tokens-layout' },
+          h(
+            'div',
+            { className: 'dsh-quota-watch-c-tokens-main' },
+            h(
+              'div',
+              { className: 'dsh-quota-watch-c-tokens-total' },
+              h('span', { className: 'dsh-quota-watch-c-tokens-number' }, compactTokens(tokenInfo.total)),
+              h('span', { className: 'dsh-quota-watch-c-tokens-unit' }, 'tokens'),
+            ),
+            h(
+              'div',
+              { className: 'dsh-quota-watch-c-tokens-calls' },
+              tr('tokenCalls', { n: tokenInfo.calls.toLocaleString('en-US') }),
+            ),
+          ),
+          h(
+            'div',
+            { className: 'dsh-quota-watch-c-breakdown' },
+            [
+              ['input', 'tokenInput', tokenInfo.input],
+              ['output', 'tokenOutput', tokenInfo.output],
+              ['cache', 'tokenCacheRead', tokenInfo.cacheRead],
+            ].map(([kind, key, value]) => h(
+              'div',
+              { key: kind, className: `dsh-quota-watch-c-metric is-${kind}` },
+              h('span', { className: 'dsh-quota-watch-c-metric-label' }, tr(key)),
+              h('strong', { className: 'dsh-quota-watch-c-metric-value' }, compactTokens(value, tokenInfo.total)),
+            )),
+          ),
         ),
+        h('div', { className: 'dsh-quota-watch-c-tokens-note' }, tr('tokenNotice')),
+        tokenState.status === 'error'
+          ? h('div', { className: 'dsh-quota-watch-c-tokens-stale' }, tr('tokenStale'))
+          : null,
       )
     }
 
@@ -1059,8 +1583,15 @@ window.__ModuleLoader__.load({
       const dict = (props.locale && props.locale.dict) || DICT.zh
       const tr = (key, values) => formatText(dict[key] || DICT.zh[key] || key, values)
       const feed = props.quotaFeed
+      const tokenFeed = props.tokenFeed
       const modelStore = props.modelStore
       const feedState = useSyncExternalStore(feed.subscribe, feed.getSnapshot, feed.getSnapshot)
+      const tokenRead = useSyncExternalStore(
+        tokenFeed ? tokenFeed.subscribe : subscribeEmptyTokens,
+        tokenFeed ? tokenFeed.getSnapshot : emptyTokenSnapshot,
+        tokenFeed ? tokenFeed.getSnapshot : emptyTokenSnapshot,
+      )
+      const tokenState = tokenRead || EMPTY_TOKEN_STATE
       const modelState = useSyncExternalStore(modelStore.subscribe, modelStore.getSnapshot, modelStore.getSnapshot)
       const [open, setOpen] = useState(Boolean(props.initialOpen))
       const rootRef = useRef(null)
@@ -1070,12 +1601,23 @@ window.__ModuleLoader__.load({
       const visibleProviders = providers.filter((candidate) => candidate && !HIDDEN_PROVIDER_IDS.has(candidate.id))
       const provider = providerId ? visibleProviders.find((item) => item.id === providerId) || null : null
       const kind = providerKind(provider)
+      const [selectedId, setSelectedId] = useState(providerId || null)
+      const selectableProviders = visibleProviders.filter((candidate) => providerKind(candidate) !== null)
+      const switchableProviders = provider
+        ? [provider, ...selectableProviders.filter((candidate) => candidate.id !== provider.id)]
+        : selectableProviders
+      const viewProvider = (selectedId && selectableProviders.find((candidate) => candidate.id === selectedId))
+        || provider
+        || selectableProviders[0]
+        || null
+      const viewKind = providerKind(viewProvider)
 
       useEffect(() => {
         if (props.ensureModels) props.ensureModels()
       }, [])
 
       useEffect(() => {
+        setSelectedId(providerId)
         setOpen(false)
       }, [providerId])
 
@@ -1087,6 +1629,11 @@ window.__ModuleLoader__.load({
         if (!open) return
         if (shouldRefreshOnDemand(feedState.receivedAt, Date.now())) void feed.refresh()
       }, [open, feed, feedState.receivedAt])
+
+      useEffect(() => {
+        if (!open || !tokenFeed || !providerId) return
+        void tokenFeed.refresh()
+      }, [open, tokenFeed, providerId, feedState.receivedAt])
 
       useEffect(() => {
         if (!open) return undefined
@@ -1109,120 +1656,96 @@ window.__ModuleLoader__.load({
       const now = Date.now()
       const windowStates = kind === 'windows' ? buildWindowStates(provider, now, tr) : []
       const availableWindows = windowStates.filter((state) => state.available)
-      const worst = availableWindows.length > 0 ? Math.min(...availableWindows.map((state) => state.remaining)) : 100
-      const compactWindow = kind === 'windows'
-        ? availableWindows.find((state) => state.remaining === worst) || availableWindows[0] || null
+      const worst = availableWindows.length > 0
+        ? availableWindows.reduce((mostUsed, state) => state.used > mostUsed.used ? state : mostUsed)
         : null
-      const rootTone = kind === 'windows' ? toneForRemaining(worst) : kind === 'error' ? 'warn' : 'ok'
+      const rootTone = kind === 'windows' ? toneForUsed(worst ? worst.used : 0) : kind === 'error' ? 'warn' : 'ok'
       const groups = kind === 'balance' ? balanceGroups(provider.balance) : []
-      const primaryGroup = kind === 'balance'
-        ? groups.find((group) => group.key === 'recharge') || groups.find((group) => group.key === 'bonus') || null
-        : null
-      const primaryBalance = primaryGroup ? primaryGroup.value : ''
-      const primaryBalanceLabelKey = primaryGroup && primaryGroup.key === 'bonus' ? 'bonusBalance' : 'balance'
-      const others = visibleProviders
-        .filter((candidate) => candidate && candidate.id !== provider.id)
-        .map((candidate) => summarizeOtherProvider(candidate, now, tr))
-        .filter(Boolean)
-      const stripOthers = others.filter((item) => item.kind !== 'balance' || item.value)
-      const totalProviders = others.length + 1
       const currentStale = Boolean(feedState.error) || Boolean(provider.windowStale) || Boolean(provider.balanceStale)
-      const stale = currentStale || others.some((item) => item.stale)
       const lang = dict._lang === 'en' ? 'en' : 'zh'
       const sep = lang === 'en' ? ', ' : '，'
-      const clauseSep = lang === 'en' ? '; ' : '；'
       const dataAt = kind === 'windows' ? provider.windowAt : kind === 'balance' ? provider.balanceAt : null
       const dataClock = formatClock(dataAt || feedState.receivedAt, lang)
-      const staleTimes = []
-      if (currentStale) staleTimes.push(dataAt)
-      for (const item of others) {
-        if (item.stale) staleTimes.push(item.dataAt)
-      }
-      const knownStaleTimes = staleTimes.filter((value) => typeof value === 'number' && Number.isFinite(value))
-      const staleClock = formatClock(
-        knownStaleTimes.length > 0 ? Math.min(...knownStaleTimes) : feedState.receivedAt,
-        lang,
-      )
+      const staleClock = formatClock(dataAt || feedState.receivedAt, lang)
+      const viewWindowStates = viewKind === 'windows' ? buildWindowStates(viewProvider, now, tr) : []
+      const viewGroups = viewKind === 'balance' ? balanceGroups(viewProvider.balance) : []
+      const viewStale = Boolean(feedState.error)
+        || Boolean(viewProvider && viewProvider.windowStale)
+        || Boolean(viewProvider && viewProvider.balanceStale)
+      const viewDataAt = viewKind === 'windows'
+        ? viewProvider.windowAt
+        : viewKind === 'balance'
+          ? viewProvider.balanceAt
+          : null
+      const viewDataClock = formatClock(viewDataAt || feedState.receivedAt, lang)
+      const viewStaleClock = formatClock(viewDataAt || feedState.receivedAt, lang)
+      const tokenInfo = tokenNumbers(viewProvider.id, tokenState.data)
 
       let ariaText = provider.name || provider.id
       if (kind === 'windows') {
-        ariaText += ` ${tr('remaining')} ${windowStates
+        ariaText += ` ${windowStates
           .map((state) => state.available
-            ? `${tr(state.def.shortKey)} ${state.remaining}%${state.remaining === 0 ? ` ${tr('exhausted')}` : ''}`
+            ? `${tr(state.def.shortKey)} ${tr('usedValue', { n: state.used })}`
             : `${tr(state.def.shortKey)} ${tr('noWindowData')}`)
           .join(sep)}`
       } else if (kind === 'balance') {
-        ariaText += ` ${tr(primaryBalanceLabelKey)} ${primaryBalance}`
+        ariaText += ` ${groups.map((group) => `${tr(group.labelKey)} ${group.value}`).join(sep)}`
       } else {
         ariaText += ` ${tr('unavailable')}`
       }
-      for (const item of stripOthers) {
-        ariaText += item.kind === 'balance'
-          ? `${clauseSep}${item.name} ${tr('balance')} ${item.value}`
-          : `${clauseSep}${item.name} ${tr('tightest')} ${tr(item.worst.def.shortKey)} ${item.worst.remaining}%`
-      }
-      if (stale) ariaText += ` · ${tr('stale')}`
+      if (currentStale) ariaText += ` · ${tr('stale')}`
       ariaText += ` · ${tr(open ? 'collapseHint' : 'expandHint')}`
 
-      const onToggle = () => setOpen((value) => !value)
+      const stripChildren = []
+      if (kind === 'windows') {
+        stripChildren.push(h('span', {
+          key: 'gauge',
+          className: 'dsh-quota-watch-gauge',
+          style: { '--quota-used': worst ? worst.used : 0 },
+          'aria-hidden': 'true',
+        }))
+      } else if (kind === 'balance') {
+        stripChildren.push(h('span', {
+          key: 'coin',
+          className: 'dsh-quota-watch-coin',
+          'aria-hidden': 'true',
+        }, String(groups[0] && groups[0].value || '¥').slice(0, 1)))
+      } else {
+        stripChildren.push(h('span', { key: 'alert', className: 'dsh-quota-watch-alert', 'aria-hidden': 'true' }, '!'))
+      }
+      stripChildren.push(h('span', { key: 'provider', className: 'dsh-quota-watch-provider' }, provider.name || provider.id))
+      if (kind === 'windows') {
+        stripChildren.push(
+          h('span', { key: 'divider', className: 'dsh-quota-watch-divider' }),
+          h(
+            'span',
+            { key: 'metrics', className: 'dsh-quota-watch-c-strip-metrics' },
+            windowStates.map((state) => h(StripWindowItem, { key: state.def.key, state, tr })),
+          ),
+        )
+      } else if (kind === 'balance') {
+        stripChildren.push(
+          h('span', { key: 'divider', className: 'dsh-quota-watch-divider' }),
+          h(
+            'span',
+            { key: 'metrics', className: 'dsh-quota-watch-c-strip-metrics' },
+            groups.map((group) => h(
+              'span',
+              { key: group.key, className: 'dsh-quota-watch-c-strip-item' },
+              h('span', { className: 'dsh-quota-watch-c-strip-coin-label' }, tr(group.labelKey)),
+              h('span', { className: 'dsh-quota-watch-c-strip-coin-value' }, group.value),
+            )),
+          ),
+        )
+      } else {
+        stripChildren.push(
+          h('span', { key: 'divider', className: 'dsh-quota-watch-divider' }),
+          h('span', { key: 'word', className: 'dsh-quota-watch-word' }, tr('unavailable')),
+        )
+      }
+      if (currentStale && kind !== 'error') stripChildren.push(h(StaleTag, { key: 'stale-tag', tr }))
+      stripChildren.push(h(Chevron, { key: 'chevron' }))
 
-      const primaryNodes = kind === 'windows'
-        ? [
-            h(
-              'span',
-              { key: 'full', className: 'dsh-quota-watch-primary-full' },
-              h('span', { className: 'dsh-quota-watch-word' }, tr('remaining')),
-              h('span', { className: 'dsh-quota-watch-divider' }),
-              h(
-                'span',
-                { className: 'dsh-quota-watch-metrics' },
-                windowStates.map((state) => h(WindowStripItem, {
-                  key: state.def.key,
-                  state,
-                  tr,
-                  showNote: state === compactWindow,
-                })),
-              ),
-            ),
-            h(
-              'span',
-              { key: 'compact', className: 'dsh-quota-watch-primary-compact' },
-              h('span', { className: 'dsh-quota-watch-word' }, tr('tightest')),
-              compactWindow
-                ? h(
-                    'span',
-                    { className: 'dsh-quota-watch-metrics' },
-                    h(WindowStripItem, { state: compactWindow, tr }),
-                  )
-                : null,
-            ),
-          ]
-        : kind === 'balance'
-          ? [
-              h('span', { key: 'word', className: 'dsh-quota-watch-word' }, tr(primaryBalanceLabelKey)),
-              h('span', { key: 'divider', className: 'dsh-quota-watch-divider' }),
-              h(
-                'span',
-                { key: 'metrics', className: 'dsh-quota-watch-metrics' },
-                h('span', { className: 'dsh-quota-watch-value' }, primaryBalance),
-              ),
-            ]
-          : [h('span', { key: 'word', className: 'dsh-quota-watch-word' }, tr('unavailable'))]
-      const otherNodes = stripOthers.length > 0
-        ? [
-            h('span', { key: 'other-divider', className: 'dsh-quota-watch-divider' }),
-            h(
-              'span',
-              { key: 'others', className: 'dsh-quota-watch-other-stack' },
-              stripOthers.map((item, index) => h(
-                Fragment,
-                { key: item.id },
-                index > 0 ? h('span', { className: 'dsh-quota-watch-other-sep', 'aria-hidden': 'true' }, '·') : null,
-                h(OtherStripSummary, { item, tr }),
-              )),
-            ),
-          ]
-        : []
       const strip = h(
         'button',
         {
@@ -1231,97 +1754,120 @@ window.__ModuleLoader__.load({
           'aria-expanded': open,
           'aria-controls': panelId,
           'aria-label': ariaText,
-          title: stale ? tr('stale') : undefined,
-          onClick: onToggle,
+          title: currentStale ? tr('stale') : undefined,
+          onClick: () => {
+            if (open) {
+              setOpen(false)
+            } else {
+              setSelectedId(providerId)
+              setOpen(true)
+            }
+          },
         },
-        kind === 'windows'
-          ? h('span', {
-              className: 'dsh-quota-watch-gauge',
-              style: { '--quota-remain': worst },
-              'aria-hidden': 'true',
-            })
-          : kind === 'balance'
-            ? h('span', { className: 'dsh-quota-watch-coin', 'aria-hidden': 'true' }, primaryBalance.slice(0, 1) || '¥')
-            : h('span', { className: 'dsh-quota-watch-alert', 'aria-hidden': 'true' }, '!'),
-        h('span', { className: 'dsh-quota-watch-provider' }, provider.name || provider.id),
-        ...primaryNodes,
-        ...otherNodes,
-        stale && (kind !== 'error' || others.length > 0)
-          ? h(StaleTag, { key: 'stale-tag', tr })
-          : null,
-        h(Chevron),
+        ...stripChildren,
       )
 
       let panel = null
       if (open) {
-        const title = totalProviders > 1
-          ? tr('quotaOverviewTitle')
-          : kind === 'windows' ? tr('quotaRemainingTitle') : kind === 'balance' ? tr(primaryBalanceLabelKey) : tr('unavailable')
-        const subtitle = kind === 'windows' ? tr('currentModelPlan') : kind === 'balance' ? tr('currentModelAccount') : null
+        const header = h(
+          'div',
+          { className: 'dsh-quota-watch-c-head' },
+          h(
+            'div',
+            { className: 'dsh-quota-watch-c-heading' },
+            h(
+              'div',
+              { className: 'dsh-quota-watch-c-eyebrow' },
+              h('span', { className: 'dsh-quota-watch-c-dot', 'aria-hidden': 'true' }),
+              tr('providerDetails'),
+            ),
+            h('h2', { className: 'dsh-quota-watch-c-title' }, viewProvider.name || viewProvider.id),
+            viewKind === 'windows' || viewKind === 'balance'
+              ? h(
+                  'div',
+                  { className: 'dsh-quota-watch-c-sub' },
+                  tr(viewKind === 'windows' ? 'quotaWindowSubtitle' : 'balanceSubtitle'),
+                )
+              : null,
+          ),
+          h(
+            'div',
+            { className: 'dsh-quota-watch-c-head-side' },
+            viewStale ? h(StaleTag, { tr }) : null,
+            h(
+              'span',
+              { className: 'dsh-quota-watch-c-tag' },
+              viewKind === 'windows' ? tr('officialQuota') : viewKind === 'balance' ? tr('accountBalance') : tr('unavailable'),
+            ),
+          ),
+        )
+        const tabs = selectableProviders.length > 1
+          ? h(
+              'div',
+              { className: 'dsh-quota-watch-c-tabs' },
+              h(
+                'div',
+                { className: 'dsh-quota-watch-c-tablist', role: 'group', 'aria-label': tr('switchProviders') },
+                switchableProviders.map((candidate) => h(
+                  'button',
+                  {
+                    key: candidate.id,
+                    type: 'button',
+                    className: 'dsh-quota-watch-c-tab',
+                    'aria-pressed': candidate.id === viewProvider.id,
+                    title: candidate.id === providerId ? tr('currentProvider') : undefined,
+                    onClick: () => setSelectedId(candidate.id),
+                  },
+                  `${candidate.name || candidate.id}${candidate.id === providerId ? ` · ${tr('currentModelShort')}` : ''}`,
+                )),
+              ),
+              h('span', { className: 'dsh-quota-watch-c-switch-hint' }, tr('switchHint')),
+            )
+          : null
+
+        let body = null
+        if (viewKind === 'windows') {
+          body = h(
+            'div',
+            { className: 'dsh-quota-watch-c-windows' },
+            viewWindowStates.map((state) => h(WindowCard, { key: state.def.key, state, tr })),
+          )
+        } else if (viewKind === 'balance') {
+          body = h(BalanceCards, { groups: viewGroups, tr })
+        } else {
+          body = h(
+            'div',
+            { className: 'dsh-quota-watch-c-error' },
+            viewProvider.windowsError || viewProvider.balanceError || tr('refreshFailed'),
+          )
+        }
+
+        const footer = h(
+          'div',
+          { className: `dsh-quota-watch-panel-foot${viewStale || viewKind === 'error' ? ' is-stale' : ''}` },
+          h(
+            'span',
+            { className: 'dsh-quota-watch-source' },
+            h('span', { className: 'dsh-quota-watch-dot', 'aria-hidden': 'true' }),
+            viewStale
+              ? viewStaleClock !== '—'
+                ? tr('staleAt', { time: viewStaleClock })
+                : tr('stale')
+              : viewKind === 'error'
+                ? tr('refreshFailed')
+                : tr('updatedAt', { time: viewDataClock }),
+          ),
+          h('span', { className: 'dsh-quota-watch-foot-note' }, tr('refreshEvery')),
+        )
+
         panel = h(
           'div',
           { id: panelId, className: 'dsh-quota-watch-panel', role: 'region', 'aria-label': tr('quotaDetails') },
-          h(
-            'div',
-            { className: 'dsh-quota-watch-panel-head' },
-            h(
-              'div',
-              { className: 'dsh-quota-watch-panel-heading' },
-              h('div', { className: 'dsh-quota-watch-panel-title' }, title),
-              h(
-                'div',
-                { className: 'dsh-quota-watch-panel-sub' },
-                h('span', { className: 'dsh-quota-watch-provider-pill' }, provider.name || provider.id),
-                subtitle ? h('span', null, subtitle) : null,
-              ),
-            ),
-            totalProviders > 1
-              ? h('span', { className: 'dsh-quota-watch-panel-count' }, tr('sourceCount', { n: totalProviders }))
-              : null,
-          ),
-          kind === 'windows'
-            ? h(
-                'div',
-                { className: 'dsh-quota-watch-panel-body' },
-                windowStates.map((state) => h(WindowPanelRow, { key: state.def.key, state, tr })),
-              )
-            : kind === 'balance'
-              ? h(
-                  'div',
-                  { className: 'dsh-quota-watch-panel-balance' },
-                  groups.map((group) => h(
-                    'div',
-                    { key: group.key, className: 'dsh-quota-watch-balance-row' },
-                    h('span', null, tr(group.labelKey)),
-                    h('span', { className: 'dsh-quota-watch-balance-value' }, group.value),
-                  )),
-                )
-              : h('div', { className: 'dsh-quota-watch-panel-error' }, provider.windowsError || provider.balanceError || tr('refreshFailed')),
-          others.length > 0
-            ? h(
-                'div',
-                { className: 'dsh-quota-watch-panel-others' },
-                h('div', { className: 'dsh-quota-watch-others-title' }, tr('otherQuotas')),
-                others.map((item) => h(OtherPanelCard, { key: item.id, item, tr })),
-              )
-            : null,
-          h(
-            'div',
-            { className: `dsh-quota-watch-panel-foot${stale || kind === 'error' ? ' is-stale' : ''}` },
-            h(
-              'span',
-              { className: 'dsh-quota-watch-source' },
-              h('span', { className: 'dsh-quota-watch-dot', 'aria-hidden': 'true' }),
-              stale
-                ? staleClock !== '—'
-                  ? tr('staleAt', { time: staleClock })
-                  : tr('stale')
-                : kind === 'error'
-                  ? tr('refreshFailed')
-                  : tr('updatedAt', { time: dataClock }),
-            ),
-            h('span', { className: 'dsh-quota-watch-foot-note' }, tr('refreshEvery')),
-          ),
+          header,
+          tabs,
+          body,
+          h(TokenUsageCard, { tokenInfo, tokenState, tr }),
+          footer,
         )
       }
 
@@ -1337,7 +1883,7 @@ window.__ModuleLoader__.load({
             'data-tone': rootTone,
             'data-mode': kind,
             'data-open': String(open),
-            'data-stale': String(stale),
+            'data-stale': String(currentStale),
             ref: rootRef,
           },
           strip,
@@ -1355,6 +1901,10 @@ window.__ModuleLoader__.load({
       signalEvent: SIGNAL_EVENT,
       formatText,
       QuotaDock,
+      compactTokens,
+      tokenNumbers,
+      toneForUsed,
+      windowAmountText,
       buildWindowStates,
       remainingOfWindow,
       toneForRemaining,
@@ -1364,9 +1914,9 @@ window.__ModuleLoader__.load({
       hasWindowData,
       balanceGroups,
       providerKind,
-      summarizeOtherProvider,
       mergeProviderPayload,
       createQuotaFeed,
+      createTokenFeed,
     }
 
     return {
@@ -1374,10 +1924,12 @@ window.__ModuleLoader__.load({
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(NS, { zh: DICT.zh, en: DICT.en }), 'quota board: dictionaries')
         const feed = createQuotaFeed()
+        const tokenFeed = createTokenFeed()
         const keepFeed = feed.subscribe(() => {})
         ctx.effect(() => () => {
           keepFeed()
           feed.dispose()
+          tokenFeed.dispose()
         }, 'quota board: feed')
         ctx.slots.inject('conversation.input.dock', () => ctx.slots.register(
           {
@@ -1389,6 +1941,7 @@ window.__ModuleLoader__.load({
               const directory = ctx.modelDirectories.directoryFor(sessionId)
               return {
                 quotaFeed: feed,
+                tokenFeed,
                 modelStore: directory.store,
                 ensureModels: () => {
                   if (directory.store.getSnapshot().status === 'idle') {

@@ -1,6 +1,8 @@
 # API 额度
 
-输入框上方常驻一行额度摘要，写消息和等任务时都在：当前模型所属服务商的剩余额度，加上 DeepSeek 官方账号的余额。点一下在原地展开「额度总览」；不再需要离开对话去另一个页面。
+输入框上方常驻一行当前模型服务商的摘要：例如 `Command Code GOAT ｜ 5 小时 已用 15%  周 已用 6%  月 已用 3%`，或 `DeepSeek 官方 ｜ 充值余额 ¥20.69  赠金余额 ¥0.00`。点一下原地向上展开详情，再点、按 Esc 或点外面收起；不需要离开对话去另一个页面。
+
+当前版本 **0.5.0**。界面采用已确认的 C 版：三个额度窗口并排，或两张余额卡并排，下面一条本机 Token 用量。
 
 ## 安装
 
@@ -16,45 +18,51 @@
 
 ## 看什么
 
-- **常驻只有一行**：第一段是当前会话模型所属服务商（例如 `OpenCode Go`）在 5 小时、周、月三个窗口的剩余百分比，中间用一条细竖线接第二段 `DeepSeek 官方 余额 ¥xx.xx`。
-- 其他有官方数据、仍在用的来源只展示一个最有用的数：余额型显示主余额（充值余额，不含赠金）；窗口型只显示最紧的一个窗口。赠金、充值/赠金的分项数字、其他窗口与倒计时都不进常驻条。
-- **火山 Ark 已停用，不显示**：即使数据接口仍返回 `volcengine`，也不出现在常驻条、家数或总览里。
-- 宽时当前服务商显示完整三窗口；可用宽度不够时只把当前家压成「最紧 月 xx%」并保留 DeepSeek 余额，仍是一行、不换行。更窄时依次收圆环、「最紧」字样和间距，仍然不裁切。紧凑态 0% 仍用红色与 `0%` 表达用尽，读屏和展开层仍读出「已用尽」；宽版只给最紧的那个已用尽窗口加文字注。
-- 点击额度条，原地向上展开「额度总览」：
-  - 当前家排第一：5 小时 / 周 / 月额度的剩余、进度条、重置倒计时、已用百分比，保持原来的样子。
-  - 多于一家时标题是「额度总览」、右上角显示家数，下方「其他额度」列出其他来源的明细。DeepSeek 官方账号的 `充值余额` 与 `赠金余额` 分两列显示。
-  - 单家时沿用「额度还剩」单家版式，不显示家数和空的「其他额度」。
-- 再点一次、按 Esc 或点外面收起；Enter / Space 可开关。不在页面间跳转，不写 URL，不挡输入焦点。颜色不是唯一信号，仍有百分比文字；宽版与读屏还提供「已用尽」。
-- 宽版圆环显示三个窗口里最紧的那个；剩余 ≤20% 转橙色，剩 0% 转红色；恢复倒计时在展开层。
-
-旧的左侧「API 额度」入口和独立看板已移除。历史累计、模型分布、本机 token 统计不再展示；本机 token 永远不冒充服务商额度。
+- **常驻只有当前模型服务商**。收起条不会同时列别家，也不显示来源家数；切换模型后整条跟着换。
+- **额度型（Command Code GOAT / OpenCode Go）**：主读数改成「已用」——`5 小时 已用 17%`、`周 已用 23%`、`月 已用 28%`。前置圆环按已用填充；已用 ≥80% 转琥珀色，到 100% 转红色，正常用主题色。读屏、aria-label 也读「已用」。
+- **余额型（DeepSeek 官方账号）**：不是限额，不画百分比和进度条。收起条直接列 `充值余额` 与 `赠金余额` 两项金额，前置 `¥` 硬币。
+- **展开 C 版**：顶部是当前查看的服务商名，下面一排服务商标签（当前模型的标签排第一并带 `· 当前模型`，其余如 `OpenCode Go`、`DeepSeek 官方`按当前 profile 的 active 顺序），并注明「仅查看，不改当前模型」。
+  - 额度型：三张窗卡并排，分别显示 5 小时 / 周 / 月「已用 XX%」、进度条、重置倒计时。Command Code 的窗卡另有官方 `used / cap` 金额，例如 `$2.05 / $14.00`；OpenCode Go 接口没有金额，窗卡下方显示「还剩 XX%」。
+  - 余额型：`充值余额` 与 `赠金余额` 两张金额卡并排。两项独立显示、不相加，不换算成百分比。
+  - 下方固定一块 **本机 Token 用量**：总 tokens、调用次数、输入 / 输出 / 缓存读取。总 tokens 是包含缓存读取的累计量，输入 + 输出 + 缓存读取 = 总量；三列使用与总量相同的 M/K/B 单位，便于直接核对。右上角明确写「累计 · 含缓存读取」。
+  - 本机 Token 只累计这台 Mac 的 DSH 会话：不含 OpenCode CLI、网页或其他机器，也不是服务商的官方对账数字；脚注写「只计本机 DSH 会话；服务商账单可能包含其他客户端。」
+- **手动切换看详情**：打开后点服务商标签可查看别家的窗口 / 余额与对应本机 Token，不改变当前对话的模型，也不影响收起条（收起条仍只显示当前模型服务商）。收起后重新打开会回到当前模型服务商。
+- **位置**：沿用 `conversation.input.dock` 的现有位置与宽度约束；收起条靠右对齐到输入框右缘，和下方输入框之间有 DSH 现有间隙。展开面板右缘与收起条右缘对齐、底边高度在收起条上方留 8px，不改成居中弹窗，不跳页。
+- 颜色不是唯一信号；所有百分比和余额都有文字读数。再点条、按 Esc 或点面板外收起，Enter / Space 可开关按钮；标签可键盘操作并有 `aria-pressed`。
+- 旧的左侧「API 额度」入口和独立看板已移除。
 
 ## 数据来源
 
 | 来源 | 展示形态 | 来源 |
 | --- | --- | --- |
-| OpenCode Go | 5 小时 / 每周 / 每月窗口 | 官方用量接口（`OPENCODE_GO_API_KEY`） |
-| DeepSeek 官方（账号登录） | 展开层：充值余额 + 赠金余额；常驻条：仅主余额 | Host 的 `deepseekAccount.getBalance()` |
-| 火山引擎 Ark | 不展示 | Host 与显示层都过滤 `volcengine`，也不再为它请求上游 |
-| 其他 / 无官方接口 | 不出条 | 不显示，也不把本机用量当额度 |
+| Command Code GOAT | 5 小时 / 周 / 月已用百分比、`used / cap`、重置倒计时 | 官方 `GET https://api.commandcode.ai/alpha/billing/credits` 与 `/alpha/billing/subscriptions`；Provider key `COMMANDCODE_API_KEY` |
+| OpenCode Go | 5 小时 / 周 / 月已用百分比、还剩百分比、重置倒计时 | 官方 `GET https://opencode.ai/zen/go/v1/usage`；`OPENCODE_GO_API_KEY` |
+| DeepSeek 官方（账号登录） | 充值余额 + 赠金余额 | Host 的 `deepseekAccount.getBalance()` |
+| 本机 Token | 只读的累计总量、调用数、输入 / 输出 / 缓存读取 | `~/.dsh/sessions` 的 DSH assistant usage，不冒充服务商额度 |
+| 火山引擎 Ark | 不展示 | Host 与显示层都过滤 `volcengine`，也不为它请求上游 |
+| 其他 / 未提供官方数据的 provider | 不展示 | 不编造额度或余额 |
 
-当前模型由客户端 `modelDirectories` 的会话级选择决定；Host 直接取 `llmService.listProviders()` 的 active provider，所以切到一家从没用过的服务商也能读到官方窗口。Host 现在只返回额度（active、非 internal、非隐藏的 windows / DeepSeek 官方余额），不读会话日志、不汇总历史模型统计；其他来源只取有真实官方数据的 provider，没有余额字段、没有窗口或接口报错时不编造数值。凭据/接口报错时当前家显示「额度暂不可用」，而不是 0%。
+- Host 的 `/quota-board/data.json` 返回 active、非 internal、非隐藏的 provider 的官方窗口或官方余额；**界面只显示当前模型服务商，但详情标签可以在有真实官方数据（或真实错误）的 active provider 之间切换**。`commandcode-goat` 用 `COMMANDCODE_API_KEY`，`opencode-go` 用 `OPENCODE_GO_API_KEY`；没有 key、HTTP 错或结构变化时显示错误，不写假的 0%。
+- Command Code：5 小时和周的 `used` / `cap` / `resetAt` 直接取 `credits.windowLimits`。月度没有直接返回 cap：根据 `subscriptions.data.planId` 映射月 allowance（当前 `individual-goat` 为 70），用 `monthlyCredits + purchasedCredits + freeCredits` 求剩余、`allowance + extras` 求上限；重置时间取订阅 `currentPeriodEnd`。遇到未知 planId 时不显示月度百分比，不硬猜上限。存在 `org.id` 时账单请求带 `orgId`。
+- Host 的 `/quota-board/tokens.json` 是独立的只读本机统计接口，不读凭据、不请求上游。每条 assistant usage 的 `totalTokens`（缺失时退回 input+output+cacheRead）计入总量；`cacheRead` 另列、也在总量里。DSH 会话日志若没有 usage 的供应商不出现在这里。它只装备用展示，不进入 `/quota-board/data.json`。
+- `/quota-board/data.json` 不扫会话日志；只有展开详情才请求 `/quota-board/tokens.json`。
 
-## 行为
+## 刷新与降级
 
-- 复合刷新，一个页面共用一个数据 feed：页面挂载时拉 `/quota-board/data.json`，页面可见时每 **30 分钟**兜底一次；隐藏时停表、关闭 `/quota-board/events` 信号连接并 abort 在途请求，不再请求。重新可见时，只有上次成功已超过 5 分钟才补刷，再恢复计时；点开总览同理。Host 监听所有会话的 durable `turn/end`（成功/失败/中断都算），经 SSE 通知页面；客户端用 1 秒窗口合并短时爆发，同一窗口多个结束事件只刷一次，不按 step/tool 刷。事件触发的请求带 `?fresh=1&since=<事件时间>` 绕过 Host 60 秒缓存；普通请求仍可用缓存。Host 对同一 provider 同时只做一次上游 load，同一事件时间（多个页面）共享结果，旧请求在途时事件只排一次 follow-up fresh，新事件晚于在途 fresh 开始时也会再排一次；同一 provider 的强制刷新至少间隔 1 秒（不同来源可并行）。SSE 断开后以 30 秒延迟重连，重连成功补一次 fresh；多实例共享、in-flight 不叠请求。客户端单次请求 15 秒看门狗中止；Host 的 OpenCode 请求与 DeepSeek 余额各有 6 秒超时。
-- 当前模型的服务商变了，第一段跟着换；其他来源的摘要仍在。Host 的 provider 顺序用于其他家，不按余额大小重排。
-- 单个窗口缺失时显示 `—`；不拿其它窗口或本机数据替代。缺重置时间时写「重置时间未知」；读屏不会悄悄省略缺窗口的那一项。
-- 取数或服务商接口失败时，保留上一次成功结果：收起条显示「上次结果」并写进 aria-label（紧凑时缩成「上次」，完整文字仍在 aria-label），展开层写「刷新失败，显示 HH:mm 的结果」/「额度刷新失败」，不显示假的 0%。当前家报错但其他家还有旧数据时也显示该标签。窗口、余额分别记上次成功时间 `windowAt` / `balanceAt`；任一展示来源 stale 时整条标 stale。
-- 界面全用 DSH 主题 token 与现有 locale；正常/警告/危险色由 token 与 `label-primary` 混合，保证浅色与深色的文字及进度条对比度；`windowStale` / `balanceStale` 由客户端把上次成功的窗口/余额和最新错误对齐，不是 Host 的额度数据。
-- 布局只按常驻条所在**容器宽度**（不靠窗口宽度猜）：≤648px 进入紧凑单行；≤400px 隐藏前置图标（窗口圆环 / 余额硬币）；≤390px 收紧间距，当前家是余额型时收掉另一家的「最紧」；≤342px 当前窗口家收掉「最紧」、余额家收掉「余额」并缩小字号；≤330px 再收紧内边距并缩短 stale 标签。展开面板仍按原尺寸出现。
+- **额度刷新节奏没有变**：客户端共享一个额度 feed，页面可见时每 **30 分钟**兜底；任意对话的 durable `turn/end`（成功 / 失败 / 中断）经 `/quota-board/events` SSE 驱动刷新；1 秒窗口合并短时爆发，同一窗口多个结束事件只刷一次，不按 step/tool/token 刷。事件触发的 `/quota-board/data.json?fresh=1&since=<事件时间>` 绕过 Host 60 秒缓存；普通定时 / 回可见 / 打开详情仍可用缓存。Host 同一 provider 同一时刻只做一次上游 load，同一 provider 的强制刷新至少间隔 1 秒；不同来源可并行。SSE 断开后 30 秒延迟重连，重连成功补一次 fresh；客户端单次请求 15 秒看门狗；各上游请求 6 秒超时。
+- 页面隐藏时清额度定时器、关闭 SSE、abort 在途额度请求，零额度请求；重新可见时上次成功不足 5 分钟不请求，满 5 分钟只补刷一次并恢复计时；点开详情同理。
+- **本机 Token 跟随同一组刷新事件，但只在详情打开时读**：展开时加载一次 `/quota-board/tokens.json`；详情开着时，每次额度快照成功更新（含 `turn/end` fresh 与 30 分钟兜底）再读一次；收起后不扫日志。切换详情标签不再请求，因为这份本机汇总已按 provider 分好，界面按标签过滤。
+- 当前模型的 provider 变了，收起条立即换成新 provider；详情自动收起，重新打开默认是当前模型的服务商。
+- 额度取数失败保留上次成功结果并标「上次结果」/「刷新失败，显示 HH:mm 的结果」；首次失败显示「额度暂不可用」与原因。本机 Token 读取失败时保留上次结果并在脚注下加一行「本机 Token 刷新失败，显示上次结果」；没有缓存则显示「本机 Token 统计暂不可用」。
+- 界面全用 DSH 主题 token 与现有 locale；正常 / 警告 / 危险由 token 与主题色混合，支持浅色与深色。展开窗卡在容器 ≤620px 改为单列，发展窄时仍可读；布局不靠窗口宽度猜。`prefers-reduced-motion` 下不播动画。
+- 展开面板宽 590px（容器不足时取可用宽），头部、三窗 / 两张余额卡、Token 卡、页脚依次排列；圆环以已用填充；`windowStale` / `balanceStale` 由客户端把上次成功窗口 / 余额和最新错误对齐，不是 Host 的数据。
 
 ## 文件与测试
 
-- Host：`index.js`（只读 `/quota-board/data.json` 轻量额度响应 + `/quota-board/events` SSE 的 `turn/end` 信号）
+- Host：`index.js`（`/quota-board/data.json` 额度与余额、`/quota-board/tokens.json` 本机 Token、`/quota-board/events` SSE）
 - Client：`client.js`（`conversation.input.dock`，id `quota-watch`，order 30）
-- 数据边界、换算、降级与刷新测试：`npm test`
-- 版本：`0.4.1`
+- 测试：`npm test`，覆盖已用口径与阈值、Command Code 真实响应结构 / plan allowance / extras、本机 Token 汇总与独立 feed、余额、错误保旧、原复合刷新与 Host 单飞。
+- 版本：`0.5.0`
 
 ## 许可证
 

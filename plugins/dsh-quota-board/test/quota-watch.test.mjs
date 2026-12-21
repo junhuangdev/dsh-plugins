@@ -146,51 +146,6 @@ const plain = (value) => JSON.parse(JSON.stringify(value))
   assert.equal(states[2].available, false)
 }
 
-{
-  const now = Date.UTC(2026, 11, 20, 8, 0, 0)
-  const deepseek = {
-    id: 'deepseek-account',
-    name: 'DeepSeek 官方',
-    active: true,
-    balance: {
-      wallets: [{ currency: 'CNY', balance: '12.3' }],
-      bonusWallets: [{ currency: 'CNY', balance: '2' }],
-    },
-    balanceAt: 1000,
-  }
-  const summary = t.summarizeOtherProvider(deepseek, now, tr)
-  assert.equal(summary.kind, 'balance')
-  assert.equal(summary.value, '¥12.30')
-  assert.equal(summary.main.value, '¥12.30')
-  assert.equal(summary.groups.length, 2)
-  assert.equal(summary.stale, false)
-  assert.equal(summary.dataAt, 1000)
-
-  const bonusOnly = t.summarizeOtherProvider({
-    ...deepseek,
-    balance: { wallets: [], bonusWallets: [{ currency: 'CNY', balance: '2' }] },
-  }, now, tr)
-  assert.equal(bonusOnly.kind, 'balance')
-  assert.equal(bonusOnly.value, null)
-  assert.equal(bonusOnly.main, null)
-  assert.equal(bonusOnly.groups.length, 1)
-  assert.equal(bonusOnly.groups[0].value, '¥2.00')
-
-  const windows = t.summarizeOtherProvider({
-    id: 'windows-other',
-    active: true,
-    windows: { fiveHour: { percent: 27 }, weekly: { percent: 42 }, monthly: { percent: 90 } },
-  }, now, tr)
-  assert.equal(windows.kind, 'windows')
-  assert.equal(windows.worst.remaining, 10)
-  assert.equal(windows.worst.def.key, 'monthly')
-
-  const volcano = { ...deepseek, id: 'volcengine', name: '火山引擎 Ark', windows: { fiveHour: { percent: 3 } }, balance: null }
-  assert.equal(t.summarizeOtherProvider(volcano, now, tr), null)
-  assert.equal(t.summarizeOtherProvider({ ...deepseek, active: false }, now, tr), null)
-  assert.equal(t.summarizeOtherProvider({ id: 'no-data', active: true, windows: null, balance: null }, now, tr), null)
-}
-
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const response = (payload, status = 200) => ({
   ok: status >= 200 && status < 300,
@@ -1014,6 +969,199 @@ const { __test: hostTest } = await import('../index.js')
   assert.equal(await hostTest.withTimeout(Promise.resolve(7), 100, 'slow'), 7)
   await assert.rejects(hostTest.withTimeout(new Promise(() => {}), 20, 'slow'), /slow/)
   assert.throws(() => hostTest.activeQuotaProviders(() => { throw new Error('providers unavailable') }), /providers unavailable/)
+}
+
+{
+  assert.equal(t.toneForUsed(0), 'ok')
+  assert.equal(t.toneForUsed(79), 'ok')
+  assert.equal(t.toneForUsed(80), 'warn')
+  assert.equal(t.toneForUsed(99), 'warn')
+  assert.equal(t.toneForUsed(100), 'danger')
+  assert.equal(t.toneForUsed(null), 'ok')
+  assert.equal(t.compactTokens(54_909_219), '54.909M')
+  assert.equal(t.compactTokens(5_167_358, 54_909_219), '5.167M')
+  assert.equal(t.compactTokens(120_741, 54_909_219), '0.121M')
+  assert.equal(t.compactTokens(49_621_120, 54_909_219), '49.621M')
+  assert.equal(t.compactTokens(4_192_378_925), '4.192B')
+  assert.equal(t.compactTokens(142_358_145, 4_192_378_925), '0.142B')
+  assert.equal(t.compactTokens(15_738_906, 4_192_378_925), '0.016B')
+  assert.equal(t.compactTokens(4_034_281_874, 4_192_378_925), '4.034B')
+  assert.equal(t.compactTokens(4_965_813), '4.966M')
+  assert.equal(t.compactTokens(181_121, 4_965_813), '0.181M')
+  assert.equal(t.compactTokens(52_020, 4_965_813), '0.052M')
+  assert.equal(t.compactTokens(4_732_672, 4_965_813), '4.733M')
+  assert.equal(t.compactTokens(0), '0')
+  assert.equal(t.compactTokens(NaN), '—')
+}
+
+{
+  const amount = { used: 1.89, limit: 14, currency: 'USD' }
+  assert.equal(t.windowAmountText({ amount }), '$1.89 / $14.00')
+  assert.equal(t.windowAmountText({}), null)
+  assert.equal(t.windowAmountText(null), null)
+  const states = t.buildWindowStates({
+    windows: {
+      fiveHour: { percent: 13.5, amount, resetsAt: 1000 },
+      weekly: { percent: 5.4, resetsAt: 2000 },
+      monthly: null,
+    },
+  }, 0, tr)
+  assert.equal(states[0].amount, '$1.89 / $14.00')
+  assert.equal(states[0].tone, 'ok')
+  assert.equal(states[1].amount, null)
+  assert.equal(states[2].available, false)
+}
+
+{
+  const payload = {
+    credits: {
+      monthlyCredits: 68.343100441,
+      purchasedCredits: 0,
+      freeCredits: 0,
+    },
+    windowLimits: {
+      fiveHour: { used: 1.657, cap: 14, resetAt: 1797861438959, exceeded: false },
+      weekly: { used: 1.657, cap: 35, resetAt: 1798448238959, exceeded: false },
+    },
+  }
+  const subscription = {
+    data: { planId: 'individual-goat', currentPeriodEnd: '2027-01-21T08:43:44.000Z' },
+  }
+  assert.equal(hostTest.commandCodeAllowance('individual-goat'), 70)
+  assert.equal(hostTest.commandCodeAllowance('individual-goat-yearly'), 70)
+  assert.equal(hostTest.commandCodeAllowance('individual-goatx'), null)
+  assert.equal(hostTest.commandCodeAllowance(null), null)
+  assert.equal(hostTest.commandCodeWindow({ used: 1, cap: 0 }), null)
+  assert.equal(hostTest.commandCodeWindow({ used: -1, cap: 10 }).amount.used, 0)
+  const parsed = hostTest.commandCodeWindows(payload, subscription)
+  assert.equal(parsed.error, null)
+  assert.ok(Math.abs(parsed.windows.fiveHour.percent - (1.657 / 14) * 100) < 0.0001)
+  assert.deepEqual(plain(parsed.windows.fiveHour.amount), {
+    used: 1.657, limit: 14, remaining: 12.343, currency: 'USD',
+  })
+  assert.equal(parsed.windows.fiveHour.resetsAt, 1797861438959)
+  assert.equal(parsed.windows.weekly.resetsAt, 1798448238959)
+  assert.equal(parsed.windows.monthly.resetsAt, Date.parse('2027-01-21T08:43:44.000Z'))
+  assert.ok(Math.abs(parsed.windows.monthly.percent - (1.656899559 / 70) * 100) < 0.0001)
+  assert.equal(parsed.windows.monthly.amount.limit, 70)
+  assert.equal(parsed.windows.monthly.amount.remaining, 68.343100441)
+  assert.ok(Math.abs(parsed.windows.monthly.amount.used - 1.656899559) < 1e-8)
+
+  const extras = hostTest.commandCodeWindows({
+    ...payload,
+    credits: { monthlyCredits: 66, purchasedCredits: 2, freeCredits: 1 },
+  }, subscription)
+  assert.equal(extras.windows.monthly.amount.limit, 73)
+  assert.equal(extras.windows.monthly.amount.remaining, 69)
+  assert.ok(Math.abs(extras.windows.monthly.amount.used - 4) < 0.0001)
+
+  const unknownPlan = hostTest.commandCodeWindows(payload, { data: { planId: 'unknown' } })
+  assert.equal(unknownPlan.windows.monthly, null)
+  assert.equal(unknownPlan.error, null)
+  assert.equal(hostTest.commandCodeWindows({ credits: {}, windowLimits: {} }, {}).error, '返回结构无法识别')
+}
+
+{
+  const data = {
+    providers: [
+      { id: 'opencode-go', calls: 2, input: 10, output: 5, cacheRead: 85, total: 100 },
+      { id: 'commandcode-goat', calls: 1, input: 10, output: 5, cacheRead: 0 },
+    ],
+  }
+  assert.deepEqual(plain(t.tokenNumbers('opencode-go', data)), {
+    calls: 2, input: 10, output: 5, cacheRead: 85, total: 100,
+  })
+  assert.deepEqual(plain(t.tokenNumbers('commandcode-goat', data)), {
+    calls: 1, input: 10, output: 5, cacheRead: 0, total: 15,
+  })
+  assert.deepEqual(plain(t.tokenNumbers('missing', data)), {
+    calls: 0, input: 0, output: 0, cacheRead: 0, total: 0,
+  })
+  assert.equal(t.tokenNumbers('opencode-go', null), null)
+  for (const usage of [
+    { inputTokens: 10, outputTokens: 5, cacheReadTokens: 85, totalTokens: 100 },
+    { inputTokens: 10, outputTokens: 5, cacheReadTokens: 85 },
+    { inputTokens: 10, outputTokens: 5, cacheReadTokens: 85, totalTokens: 0 },
+  ]) assert.equal(hostTest.tokenTotalOfUsage(usage), 100)
+}
+
+{
+  const merged = new Map([
+    ['commandcode-goat', { calls: 2, input: 100, output: 20, cache: 200, total: 320, first: 10, last: 20 }],
+    ['deepseek-account', { calls: 1, input: 2, output: 1, cache: 7, total: 10, first: null, last: 12 }],
+    ['volcengine', { calls: 99, input: 99, output: 99, cache: 99, total: 297, first: 1, last: 1 }],
+    ['session-title-x', { calls: 99, input: 99, output: 99, cache: 99, total: 297, first: 1, last: 1 }],
+  ])
+  const result = hostTest.tokenUsageSummary(5000, {
+    scan: () => ({ fileCount: 7, unreadable: 1, merged }),
+  })
+  assert.deepEqual(result, {
+    generatedAt: 5000,
+    scope: 'local-dsh-sessions',
+    scanned: { files: 7, unreadable: 1 },
+    providers: [
+      {
+        id: 'commandcode-goat', name: 'Command Code GOAT', calls: 2,
+        input: 100, output: 20, cacheRead: 200, total: 320, firstUsed: 10, lastUsed: 20,
+      },
+      {
+        id: 'deepseek-account', name: 'DeepSeek 官方', calls: 1,
+        input: 2, output: 1, cacheRead: 7, total: 10, firstUsed: null, lastUsed: 12,
+      },
+    ],
+  })
+}
+
+{
+  let calls = 0
+  const urls = []
+  const inits = []
+  const feed = t.createTokenFeed({
+    now: () => 5000,
+    fetchImpl: async (url, init) => {
+      calls += 1
+      urls.push(url)
+      inits.push(init)
+      return response({ providers: [{ id: 'opencode-go', calls: 1 }] })
+    },
+  })
+  assert.equal(feed.getSnapshot().status, 'idle')
+  const off = feed.subscribe(() => {})
+  const [one, two] = await Promise.all([feed.refresh(), feed.refresh()])
+  assert.equal(calls, 1, 'concurrent token refreshes share one request')
+  assert.equal(urls[0], '/quota-board/tokens.json')
+  assert.equal(inits[0].cache, 'no-store')
+  assert.equal(one.status, 'ok')
+  assert.equal(two.receivedAt, 5000)
+  assert.equal(feed.getSnapshot().data.providers[0].id, 'opencode-go')
+  off()
+  feed.dispose()
+}
+
+{
+  let calls = 0
+  const feed = t.createTokenFeed({
+    now: () => 6000,
+    fetchImpl: async () => {
+      calls += 1
+      if (calls === 1) return response({ providers: [{ id: 'opencode-go', total: 9 }] })
+      if (calls === 2) throw new Error('offline')
+      return response({ providers: [{ id: 'opencode-go', total: 11 }] })
+    },
+  })
+  await feed.refresh()
+  const good = feed.getSnapshot()
+  assert.equal(good.status, 'ok')
+  await feed.refresh()
+  const failed = feed.getSnapshot()
+  assert.equal(failed.status, 'error')
+  assert.equal(failed.error, 'offline')
+  assert.equal(failed.data, good.data, 'failed token refresh keeps the previous snapshot')
+  await feed.refresh()
+  assert.equal(feed.getSnapshot().status, 'ok')
+  assert.equal(feed.getSnapshot().data.providers[0].total, 11)
+  assert.equal(feed.getSnapshot().error, null)
+  feed.dispose()
 }
 
 console.log('quota-watch tests: PASS')

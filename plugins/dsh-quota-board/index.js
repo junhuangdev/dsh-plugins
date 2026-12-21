@@ -17,6 +17,7 @@ import { join } from 'node:path'
 import { zstdDecompressSync } from 'node:zlib'
 
 const ROUTE = '/quota-board/data.json'
+const TOKENS_ROUTE = '/quota-board/tokens.json'
 const SIGNAL_ROUTE = '/quota-board/events'
 const SIGNAL_EVENT = 'quota-changed'
 const SIGNAL_KEEPALIVE_MS = 60 * 1000
@@ -35,6 +36,12 @@ const PROVIDERS = {
   'deepseek-official': { name: 'DeepSeek 官方', auth: 'API Key' },
   volcengine: { name: '火山引擎 Ark', auth: 'Agent 套餐' },
   'opencode-go': { name: 'OpenCode Go', auth: '订阅' },
+  'commandcode-goat': { name: 'Command Code GOAT', auth: '订阅' },
+}
+
+const COMMANDCODE_API = 'https://api.commandcode.ai'
+const COMMANDCODE_MONTHLY_ALLOWANCES = {
+  'individual-goat': 70,
 }
 
 const INTERNAL_PROVIDER = /^(session-title|spawn$|agent-)/
@@ -170,7 +177,8 @@ function aggregateFile(file) {
       entry = emptyProvider(at, at)
       out.set(source.provider, entry)
     }
-    const tokens = usage.totalTokens || (usage.inputTokens || 0) + (usage.outputTokens || 0)
+    const tokens = usage.totalTokens
+      || (usage.inputTokens || 0) + (usage.outputTokens || 0) + (usage.cacheReadTokens || 0)
     entry.calls += 1
     entry.input += usage.inputTokens || 0
     entry.output += usage.outputTokens || 0
@@ -256,6 +264,111 @@ function normalizePercent(value) {
   const number = typeof value === 'number' ? value : Number(value)
   if (!Number.isFinite(number)) return null
   return Math.max(0, Math.min(100, number))
+}
+
+function finiteNumber(value) {
+  if (value === null || value === undefined || value === '') return null
+  const number = typeof value === 'number' ? value : Number(value)
+  return Number.isFinite(number) ? number : null
+}
+
+function timestampMs(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  if (typeof value === 'string') {
+    const parsed = Date.parse(value)
+    if (Number.isFinite(parsed)) return parsed
+  }
+  return null
+}
+
+function commandCodeAllowance(planId) {
+  if (typeof planId !== 'string' || !planId) return null
+  if (Number.isFinite(COMMANDCODE_MONTHLY_ALLOWANCES[planId])) return COMMANDCODE_MONTHLY_ALLOWANCES[planId]
+  const match = Object.entries(COMMANDCODE_MONTHLY_ALLOWANCES)
+    .find(([plan]) => planId.startsWith(`${plan}-`))
+  return match ? match[1] : null
+}
+
+function commandCodeWindow(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  const used = finiteNumber(raw.used)
+  const cap = finiteNumber(raw.cap)
+  if (used === null || cap === null || cap <= 0) return null
+  return {
+    percent: normalizePercent((Math.max(0, used) / cap) * 100),
+    status: raw.exceeded === true ? 'exhausted' : null,
+    resetsAt: timestampMs(raw.resetAt),
+    amount: {
+      used: Math.max(0, used),
+      limit: cap,
+      remaining: Math.max(0, cap - used),
+      currency: 'USD',
+    },
+  }
+}
+
+function commandCodeWindows(creditsPayload, subscriptionPayload) {
+  const credits = creditsPayload && typeof creditsPayload === 'object' ? creditsPayload.credits || {} : {}
+  const limits = creditsPayload && creditsPayload.windowLimits
+  const subscription = subscriptionPayload && subscriptionPayload.data ? subscriptionPayload.data : subscriptionPayload
+  const windows = {
+    fiveHour: limits && commandCodeWindow(limits.fiveHour),
+    weekly: limits && commandCodeWindow(limits.weekly),
+    monthly: null,
+  }
+
+  const monthlyRemaining = finiteNumber(credits.monthlyCredits)
+  const allowance = commandCodeAllowance(subscription && subscription.planId)
+  if (monthlyRemaining !== null && allowance !== null) {
+    const extras = Math.max(0, finiteNumber(credits.purchasedCredits) || 0)
+      + Math.max(0, finiteNumber(credits.freeCredits) || 0)
+    const limit = allowance + extras
+    const remaining = Math.max(0, monthlyRemaining + extras)
+    const used = Math.max(0, limit - remaining)
+    windows.monthly = {
+      percent: limit > 0 ? normalizePercent((used / limit) * 100) : null,
+      status: used >= limit ? 'exhausted' : null,
+      resetsAt: timestampMs(subscription.currentPeriodEnd),
+      amount: { used, limit, remaining, currency: 'USD' },
+    }
+  }
+
+  if (!windows.fiveHour && !windows.weekly && !windows.monthly) {
+    return { error: '返回结构无法识别', windows: null }
+  }
+  return { error: null, windows }
+}
+
+async function fetchCommandCodeUsage() {
+  const key = await readCredential('COMMANDCODE_API_KEY')
+  if (!key) return { error: '未配置 COMMANDCODE_API_KEY', windows: null }
+  const headers = { authorization: `Bearer ${key}`, accept: 'application/json' }
+  const request = async (path) => {
+    const response = await fetch(`${COMMANDCODE_API}${path}`, {
+      headers,
+      signal: AbortSignal.timeout(REMOTE_TIMEOUT),
+    })
+    if (!response.ok) throw new Error(`HTTP ${response.status}`)
+    return response.json()
+  }
+  try {
+    return await withTimeout((async () => {
+      let orgId = null
+      try {
+        const whoami = await request('/alpha/whoami')
+        orgId = whoami && whoami.org && whoami.org.id ? String(whoami.org.id) : null
+      } catch (_error) {}
+      const scope = orgId ? `?orgId=${encodeURIComponent(orgId)}` : ''
+      const [creditsPayload, subscriptionPayload] = await Promise.all([
+        request(`/alpha/billing/credits${scope}`),
+        request(`/alpha/billing/subscriptions${scope}`),
+      ])
+      const parsed = commandCodeWindows(creditsPayload, subscriptionPayload)
+      return parsed.windows ? { error: null, windows: parsed.windows } : { error: parsed.error, windows: null }
+    })(), REMOTE_TIMEOUT, 'Command Code 用量查询超时')
+  } catch (error) {
+    return { error: String((error && error.message) || error), windows: null }
+  }
 }
 
 /** OpenCode Go exposes GET /zen/go/v1/usage with rolling / weekly / monthly. */
@@ -454,7 +567,13 @@ const remoteCache = new Map()
 const remoteInFlight = new Map()
 
 async function providerWindows(id, now, fresh = false, since = now) {
-  const fetcher = id === 'opencode-go' ? fetchOpenCodeUsage : id === 'volcengine' ? fetchVolcUsage : null
+  const fetcher = id === 'opencode-go'
+    ? fetchOpenCodeUsage
+    : id === 'commandcode-goat'
+      ? fetchCommandCodeUsage
+      : id === 'volcengine'
+        ? fetchVolcUsage
+        : null
   if (!fetcher) return { error: null, windows: null }
   return cachedRemote(remoteCache, remoteInFlight, id, now, fresh, async () => {
     try {
@@ -589,6 +708,71 @@ async function summary() {
     scanned: { files: files.length, unreadable },
     providers,
     totals,
+  }
+}
+
+function scanLocalUsage() {
+  const files = listSessionFiles()
+  const merged = new Map()
+  let unreadable = 0
+  for (const file of files) {
+    const contribution = contributionOf(file)
+    if (!contribution) {
+      unreadable += 1
+      continue
+    }
+    for (const [provider, entry] of contribution.providers) {
+      let target = merged.get(provider)
+      if (!target) {
+        target = emptyProvider(entry.first, entry.last)
+        merged.set(provider, target)
+      }
+      target.calls += entry.calls
+      target.input += entry.input
+      target.output += entry.output
+      target.cache += entry.cache
+      target.total += entry.total
+      if (!target.first || entry.first < target.first) target.first = entry.first
+      if (entry.last > target.last) target.last = entry.last
+    }
+  }
+  return { fileCount: files.length, unreadable, merged }
+}
+
+function tokenUsageSummary(now = Date.now(), loaders = {}) {
+  const scan = typeof loaders.scan === 'function' ? loaders.scan : scanLocalUsage
+  const result = scan() || {}
+  const merged = result.merged instanceof Map ? result.merged : new Map()
+  const providers = []
+  for (const [id, entry] of merged) {
+    if (!entry || INTERNAL_PROVIDER.test(id) || HIDDEN_PROVIDER_IDS.has(id)) continue
+    const known = PROVIDERS[id]
+    const calls = finiteNumber(entry.calls) ?? 0
+    const input = finiteNumber(entry.input) ?? 0
+    const output = finiteNumber(entry.output) ?? 0
+    const cacheRead = finiteNumber(entry.cache) ?? 0
+    const total = finiteNumber(entry.total) ?? (input + output + cacheRead)
+    providers.push({
+      id,
+      name: known ? known.name : id,
+      calls,
+      input,
+      output,
+      cacheRead,
+      total,
+      firstUsed: entry.first || null,
+      lastUsed: entry.last || null,
+    })
+  }
+  providers.sort((a, b) => b.total - a.total || a.id.localeCompare(b.id))
+  return {
+    generatedAt: now,
+    scope: 'local-dsh-sessions',
+    scanned: {
+      files: finiteNumber(result.fileCount) ?? 0,
+      unreadable: finiteNumber(result.unreadable) ?? 0,
+    },
+    providers,
   }
 }
 
@@ -748,7 +932,32 @@ async function respond(request) {
   })
 }
 
+function respondTokens() {
+  let body
+  try {
+    body = JSON.stringify(tokenUsageSummary(Date.now()))
+  } catch (error) {
+    return new Response(JSON.stringify({ error: String((error && error.message) || error) }), {
+      status: 500,
+      headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+    })
+  }
+  return new Response(body, {
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+    },
+  })
+}
+
 export const __test = {
+  fetchCommandCodeUsage,
+  commandCodeAllowance,
+  commandCodeWindow,
+  commandCodeWindows,
+  tokenUsageSummary,
+  tokenTotalOfUsage: (usage) => usage && (usage.totalTokens
+    || (usage.inputTokens || 0) + (usage.outputTokens || 0) + (usage.cacheReadTokens || 0)),
   seedActiveProviders,
   cachedRemote,
   selectQuotaProviders,
@@ -772,6 +981,7 @@ export function apply(ctx) {
     const signalHub = createSignalHub()
     scoped.effect(() => {
       const removeData = scoped.webServer.register({ kind: 'exact', path: ROUTE, resource: (request) => respond(request) })
+      const removeTokens = scoped.webServer.register({ kind: 'exact', path: TOKENS_ROUTE, resource: () => respondTokens() })
       const removeSignals = scoped.webServer.register({
         kind: 'exact',
         path: SIGNAL_ROUTE,
@@ -779,6 +989,7 @@ export function apply(ctx) {
       })
       return () => {
         removeSignals()
+        removeTokens()
         removeData()
         signalHub.closeAll()
       }

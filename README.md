@@ -6,7 +6,7 @@ Jun 的 DeepSeek Harness（DSH）开源插件合集。每个插件放在独立�
 
 | 插件 | 用途 | 状态 | 版本 |
 | --- | --- | --- | --- |
-| [dsh-quota-board](plugins/dsh-quota-board/README.md) | 输入框上方的 API 额度常驻条：当前服务商剩余额度 + DeepSeek 官方余额，点开看明细 | 首批 | 0.4.1 |
+| [dsh-quota-board](plugins/dsh-quota-board/README.md) | 输入框上方的当前服务商读数：额度型看已用，余额型看充值 / 赠金；展开看窗口、余额与本机 Token 累计，可手动查看别家 | 首批 | 0.5.0 |
 
 ## 安装一个插件
 

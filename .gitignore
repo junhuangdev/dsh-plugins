@@ -1,0 +1,9 @@
+node_modules/
+.DS_Store
+*.log
+.env
+.env.*
+.credentials*
+*.pem
+*.key
+id_rsa*

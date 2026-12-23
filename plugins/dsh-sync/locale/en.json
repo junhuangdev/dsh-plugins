@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Profile sync",
+    "description": "Keeps this profile's plugins and settings in a private Git repository, pushes changes automatically as you work, and reports incoming changes from other machines."
+  }
+}

@@ -1,0 +1,47 @@
+{
+  "name": "dsh-sync",
+  "version": "0.3.1",
+  "type": "module",
+  "description": "配置同步：把当前 DeepSeek Harness profile 的插件与设置同步到你自己的私有 Git 仓库。",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "lib",
+    "cordis.patch.yml",
+    "README.md",
+    "locale/*.json",
+    "icon.svg"
+  ],
+  "peerDependencies": {
+    "@deepseek-ai/dsh-tools": "*"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-layout"
+      ]
+    }
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/junhuangdev/dsh-plugins.git",
+    "directory": "plugins/dsh-sync"
+  },
+  "homepage": "https://github.com/junhuangdev/dsh-plugins/tree/main/plugins/dsh-sync#readme",
+  "scripts": {
+    "test": "node --test test/dsh-sync.test.mjs"
+  }
+}

@@ -1,0 +1,8 @@
+- insert:
+    - id: dsh-sync
+      name: 'dsh-sync'
+      config:
+        mode: manual
+        remote: ''
+        branch: main
+        intervalMs: 1800000

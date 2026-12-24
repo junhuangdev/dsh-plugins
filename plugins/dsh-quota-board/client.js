@@ -43,7 +43,12 @@ window.__ModuleLoader__.load({
         officialQuota: '官方额度',
         accountBalance: '账户余额',
         quotaWindowSubtitle: '5 小时 / 周 / 月额度',
+        quotaWindowsTemplate: '{windows}额度',
+        planQuota: '套餐额度',
         balanceSubtitle: '账号余额 · 充值余额与赠金余额',
+        walletBalance: '钱包余额',
+        walletBalanceNote: '套餐额度用尽后按量扣费',
+        warningTemplate: '{label}：{text}',
         usedWord: '已用',
         usedStrip: '已用 {n}%',
         usedValue: '已用 {n}%',
@@ -113,7 +118,12 @@ window.__ModuleLoader__.load({
         officialQuota: 'Official quota',
         accountBalance: 'Account balance',
         quotaWindowSubtitle: '5-hour / weekly / monthly quota',
+        quotaWindowsTemplate: '{windows} quota',
+        planQuota: 'Plan quota',
         balanceSubtitle: 'Account balance · recharge and bonus',
+        walletBalance: 'Wallet balance',
+        walletBalanceNote: 'Pay-as-you-go once plan quota runs out',
+        warningTemplate: '{label}: {text}',
         usedWord: 'used',
         usedStrip: '{n}% used',
         usedValue: '{n}% used',
@@ -290,6 +300,7 @@ window.__ModuleLoader__.load({
 
     function balanceGroups(balance) {
       if (!balance) return []
+      const isWallet = balance.kind === 'wallet'
       const normal = Array.isArray(balance.wallets)
         ? balance.wallets.filter((wallet) => wallet && wallet.balance !== null && wallet.balance !== undefined)
         : []
@@ -297,9 +308,32 @@ window.__ModuleLoader__.load({
         ? balance.bonusWallets.filter((wallet) => wallet && wallet.balance !== null && wallet.balance !== undefined)
         : []
       const groups = []
-      if (normal.length > 0) groups.push({ key: 'recharge', labelKey: 'rechargeBalance', value: normal.map(money).join(' · ') })
+      if (normal.length > 0) {
+        groups.push({
+          key: isWallet ? 'wallet' : 'recharge',
+          labelKey: isWallet ? 'walletBalance' : 'rechargeBalance',
+          value: normal.map(money).join(' · '),
+        })
+      }
       if (bonus.length > 0) groups.push({ key: 'bonus', labelKey: 'bonusBalance', value: bonus.map(money).join(' · ') })
       return groups
+    }
+
+    function windowDefsFor(provider) {
+      const windows = provider && provider.windows
+      if (!windows || typeof windows !== 'object') return WINDOWS
+      const present = WINDOWS.filter((def) => Object.prototype.hasOwnProperty.call(windows, def.key))
+      return present.length > 0 ? present : WINDOWS
+    }
+
+    function windowSubtitle(provider, tr) {
+      const windows = provider && provider.windows
+      if (!windows || typeof windows !== 'object') return tr('quotaWindowSubtitle')
+      const defs = windowDefsFor(provider)
+      if (defs.length === WINDOWS.length) return tr('quotaWindowSubtitle')
+      const names = defs.map((def) => tr(def.shortKey)).join(' / ')
+      const base = formatText(tr('quotaWindowsTemplate'), { windows: names })
+      return balanceGroups(provider.balance).length > 0 ? `${base} · ${tr('walletBalance')}` : base
     }
 
     function providerKind(provider) {
@@ -1111,7 +1145,7 @@ window.__ModuleLoader__.load({
 }
 .dsh-quota-watch-c-windows {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(var(--quota-window-cols, 3), minmax(0, 1fr));
   gap: 10px;
   padding: 0 20px 15px;
 }
@@ -1196,6 +1230,7 @@ window.__ModuleLoader__.load({
 }
 .dsh-quota-watch-c-card-reset { margin-top: 3px; }
 .dsh-quota-watch-c-window.is-empty .dsh-quota-watch-c-card-reset { margin-top: 12px; }
+.dsh-quota-watch-c-window.is-wallet .dsh-quota-watch-c-card-reset { white-space: normal; }
 .dsh-quota-watch-c-balances {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
@@ -1225,12 +1260,21 @@ window.__ModuleLoader__.load({
   letter-spacing: -.035em;
   font-variant-numeric: tabular-nums;
 }
-.dsh-quota-watch-c-balance.is-recharge .dsh-quota-watch-c-balance-value { color: var(--quota-normal-tone); }
+.dsh-quota-watch-c-balance.is-recharge .dsh-quota-watch-c-balance-value,
+.dsh-quota-watch-c-balance.is-wallet .dsh-quota-watch-c-balance-value { color: var(--quota-normal-tone); }
 .dsh-quota-watch-c-error {
   padding: 0 20px 16px;
   color: var(--dsw-alias-label-secondary);
   font-size: 12px;
   line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.dsh-quota-watch-c-warning {
+  margin-top: -6px;
+  padding: 0 20px 12px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  line-height: 1.55;
   overflow-wrap: anywhere;
 }
 .dsh-quota-watch-c-tokens {
@@ -1388,8 +1432,8 @@ window.__ModuleLoader__.load({
 }
 `
 
-    function buildWindowStates(provider, now, tr) {
-      return WINDOWS.map((def) => {
+    function buildWindowStates(provider, now, tr, defs = windowDefsFor(provider)) {
+      return defs.map((def) => {
         const entry = provider && provider.windows ? provider.windows[def.key] : null
         const value = remainingOfWindow(entry)
         if (!value) {
@@ -1500,6 +1544,20 @@ window.__ModuleLoader__.load({
         ),
         note ? h('div', { className: 'dsh-quota-watch-c-card-note' }, note) : null,
         h('div', { className: 'dsh-quota-watch-c-card-reset' }, state.reset),
+      )
+    }
+
+    function WalletCard({ group, tr }) {
+      return h(
+        'div',
+        { className: `dsh-quota-watch-c-window is-${group.key}` },
+        h('div', { className: 'dsh-quota-watch-c-card-label' }, tr(group.labelKey)),
+        h(
+          'div',
+          { className: 'dsh-quota-watch-c-card-main' },
+          h('span', { className: `dsh-quota-watch-c-card-value dsh-quota-watch-c-wallet-value is-${group.key}` }, group.value),
+        ),
+        h('div', { className: 'dsh-quota-watch-c-card-reset' }, tr('walletBalanceNote')),
       )
     }
 
@@ -1673,7 +1731,7 @@ window.__ModuleLoader__.load({
       const dataClock = formatClock(dataAt || feedState.receivedAt, lang)
       const staleClock = formatClock(dataAt || feedState.receivedAt, lang)
       const viewWindowStates = viewKind === 'windows' ? buildWindowStates(viewProvider, now, tr) : []
-      const viewGroups = viewKind === 'balance' ? balanceGroups(viewProvider.balance) : []
+      const viewGroups = balanceGroups(viewProvider && viewProvider.balance)
       const viewStale = Boolean(feedState.error)
         || Boolean(viewProvider && viewProvider.windowStale)
         || Boolean(viewProvider && viewProvider.balanceStale)
@@ -1796,7 +1854,7 @@ window.__ModuleLoader__.load({
               ? h(
                   'div',
                   { className: 'dsh-quota-watch-c-sub' },
-                  tr(viewKind === 'windows' ? 'quotaWindowSubtitle' : 'balanceSubtitle'),
+                  viewKind === 'windows' ? windowSubtitle(viewProvider, tr) : tr('balanceSubtitle'),
                 )
               : null,
           ),
@@ -1835,20 +1893,49 @@ window.__ModuleLoader__.load({
             )
           : null
 
+        const viewWarnings = []
+        if (viewProvider && typeof viewProvider.balanceError === 'string' && viewProvider.balanceError.length > 0) {
+          viewWarnings.push({ key: 'wallet', label: tr('walletBalance'), text: viewProvider.balanceError })
+        }
+        if (viewKind === 'balance' && viewProvider && typeof viewProvider.windowsError === 'string' && viewProvider.windowsError.length > 0) {
+          viewWarnings.push({ key: 'plan', label: tr('planQuota'), text: viewProvider.windowsError })
+        }
+        const warningNodes = viewKind === 'error'
+          ? []
+          : viewWarnings.map((warning) => h(
+              'div',
+              { key: `quota-warning-${warning.key}`, className: 'dsh-quota-watch-c-warning' },
+              formatText(tr('warningTemplate'), { label: warning.label, text: warning.text }),
+            ))
+
         let body = null
         if (viewKind === 'windows') {
+          const cards = viewWindowStates.map((state) => h(WindowCard, { key: state.def.key, state, tr }))
+          for (const group of viewGroups) {
+            cards.push(h(WalletCard, { key: `wallet-${group.key}`, group, tr }))
+          }
           body = h(
-            'div',
-            { className: 'dsh-quota-watch-c-windows' },
-            viewWindowStates.map((state) => h(WindowCard, { key: state.def.key, state, tr })),
+            Fragment,
+            null,
+            h(
+              'div',
+              {
+                className: 'dsh-quota-watch-c-windows',
+                style: { '--quota-window-cols': String(Math.max(1, cards.length)) },
+              },
+              cards,
+            ),
+            ...warningNodes,
           )
         } else if (viewKind === 'balance') {
-          body = h(BalanceCards, { groups: viewGroups, tr })
+          body = h(Fragment, null, h(BalanceCards, { groups: viewGroups, tr }), ...warningNodes)
         } else {
+          const errors = [...new Set([viewProvider.windowsError, viewProvider.balanceError]
+            .filter((message) => typeof message === 'string' && message.length > 0))]
           body = h(
             'div',
             { className: 'dsh-quota-watch-c-error' },
-            viewProvider.windowsError || viewProvider.balanceError || tr('refreshFailed'),
+            errors.length > 0 ? errors.join(' · ') : tr('refreshFailed'),
           )
         }
 

@@ -1164,4 +1164,365 @@ const { __test: hostTest } = await import('../index.js')
   feed.dispose()
 }
 
+{
+  const read = (values) => async (name) => (
+    Object.prototype.hasOwnProperty.call(values, name) ? values[name] : undefined
+  )
+  const preflight = {
+    workspaceId: 'ws_123',
+    workspaceMemberId: 'member_1',
+    balanceUsd: '12.34',
+    codingPlan: {
+      eligible: true,
+      windows: [
+        {
+          policyId: 'policy_week',
+          durationSeconds: 604800,
+          usedCredits: '1234',
+          remainingCredits: '48766',
+          limitCredits: '50000',
+          resetsAt: '2027-01-01T00:00:00.000Z',
+        },
+        {
+          policyId: 'policy_five',
+          durationSeconds: 18000,
+          usedCredits: '10000',
+          remainingCredits: '40000',
+          limitCredits: '50000',
+          resetsAt: '2026-12-24T20:00:00.000Z',
+        },
+      ],
+    },
+  }
+  const wallet = {
+    billingScopeVersion: 2,
+    workspaceId: 'ws_123',
+    workspaceMemberId: 'member_1',
+    balanceUsd: '12.34',
+  }
+
+  assert.equal(hostTest.openDesignControlKey(' Bearer vela_ctrl_live '), 'vela_ctrl_live')
+  assert.equal(hostTest.openDesignControlKey('sk-amr-inference-key'), null)
+  assert.equal(hostTest.openDesignControlKey('has whitespace'), null)
+
+  const parsed = hostTest.parseOpenDesignPreflight(preflight, 'ws_123')
+  assert.ok(parsed)
+  assert.equal(parsed.eligible, true)
+  assert.equal(parsed.memberId, 'member_1')
+  assert.equal(parsed.windows.fiveHour.percent, 20)
+  assert.equal(parsed.windows.fiveHour.status, null)
+  assert.equal(parsed.windows.fiveHour.resetsAt, Date.parse('2026-12-24T20:00:00.000Z'))
+  assert.equal(parsed.windows.weekly.percent, 2.468)
+  assert.equal(parsed.windows.weekly.resetsAt, Date.parse('2027-01-01T00:00:00.000Z'))
+  assert.equal(Object.hasOwn(parsed.windows, 'monthly'), false, 'OpenDesign has no monthly window')
+  assert.equal(parsed.balance.kind, 'wallet')
+  assert.equal(parsed.balance.wallets[0].currency, 'USD')
+  assert.equal(parsed.balance.wallets[0].balance, '12.34')
+
+  const exhausted = hostTest.parseOpenDesignPreflight({
+    ...preflight,
+    codingPlan: {
+      eligible: true,
+      windows: [{
+        policyId: 'policy_five',
+        durationSeconds: 18000,
+        usedCredits: '60000',
+        remainingCredits: '0',
+        limitCredits: '50000',
+        resetsAt: null,
+      }],
+    },
+  }, 'ws_123')
+  assert.equal(exhausted.windows.fiveHour.percent, 100)
+  assert.equal(exhausted.windows.fiveHour.status, 'exhausted')
+  assert.equal(exhausted.windows.fiveHour.resetsAt, null)
+  assert.equal(exhausted.windows.weekly, null, 'a missing weekly window stays visible as no data')
+
+  const unknownDuration = hostTest.parseOpenDesignPreflight({
+    ...preflight,
+    codingPlan: {
+      eligible: true,
+      windows: [
+        preflight.codingPlan.windows[1],
+        { ...preflight.codingPlan.windows[1], policyId: 'policy_other', durationSeconds: 86400 },
+      ],
+    },
+  }, 'ws_123')
+  assert.equal(unknownDuration.windows.fiveHour.percent, 20)
+  assert.equal(unknownDuration.windows.weekly, null)
+
+  const noSubscription = hostTest.parseOpenDesignPreflight({
+    ...preflight,
+    codingPlan: { eligible: false, windows: [] },
+  }, 'ws_123')
+  assert.equal(noSubscription.eligible, false)
+  assert.equal(noSubscription.windows, null)
+
+  const invalidPreflights = [
+    [{ ...preflight, workspaceId: 'other' }, 'outer workspace mismatch'],
+    [{ ...preflight, codingPlan: { ...preflight.codingPlan, workspaceId: 'other' } }, 'inner workspace mismatch'],
+    [{ ...preflight, workspaceMemberId: 'member_2', codingPlan: { ...preflight.codingPlan, workspaceMemberId: 'member_1' } }, 'member mismatch'],
+    [{ ...preflight, codingPlan: { ...preflight.codingPlan, windows: [{ ...preflight.codingPlan.windows[0], remainingCredits: '1' }] } }, 'inconsistent credits'],
+    [{ ...preflight, codingPlan: { ...preflight.codingPlan, windows: [{ ...preflight.codingPlan.windows[0], durationSeconds: 18000 }, { ...preflight.codingPlan.windows[0], policyId: 'policy_dup_duration', durationSeconds: 18000 }] } }, 'duplicate duration'],
+    [{ ...preflight, codingPlan: { ...preflight.codingPlan, windows: [{ ...preflight.codingPlan.windows[0], resetsAt: 'not-a-date' }] } }, 'bad reset time'],
+    [{ ...preflight, codingPlan: { eligible: true, windows: [] } }, 'eligible without windows'],
+    [{ ...preflight, codingPlan: { eligible: false, windows: preflight.codingPlan.windows } }, 'ineligible with windows'],
+    [{ ...preflight, codingPlan: { ...preflight.codingPlan, windows: [{ ...preflight.codingPlan.windows[0], policyId: '' }] } }, 'empty policy id'],
+    [{ ...preflight, codingPlan: { ...preflight.codingPlan, windows: [{ ...preflight.codingPlan.windows[0], usedCredits: 'not-digits' }] } }, 'non-integer credits'],
+  ]
+  for (const [payload, label] of invalidPreflights) {
+    assert.equal(hostTest.parseOpenDesignPreflight(payload, 'ws_123'), null, `reject ${label}`)
+  }
+
+  const parsedWallet = hostTest.parseOpenDesignWallet(wallet, 'ws_123')
+  assert.equal(parsedWallet.memberId, 'member_1')
+  assert.deepEqual(plain(parsedWallet.balance), {
+    kind: 'wallet',
+    wallets: [{ currency: 'USD', balance: '12.34' }],
+    bonusWallets: [],
+  })
+  assert.equal(hostTest.parseOpenDesignWallet({ ...wallet, billingScopeVersion: 1 }, 'ws_123'), null)
+  assert.equal(hostTest.parseOpenDesignWallet({ ...wallet, workspaceId: 'other' }, 'ws_123'), null)
+  assert.equal(hostTest.parseOpenDesignWallet({ ...wallet, workspaceMemberId: '' }, 'ws_123'), null)
+  assert.equal(hostTest.parseOpenDesignWallet({ ...wallet, balanceUsd: '-1' }, 'ws_123'), null)
+
+  const successFetch = async (url, init) => {
+    if (url.endsWith('/workspaces/current')) return response({ activeWorkspaceId: 'ws_123' })
+    if (url.endsWith('/workspaces/ws_123/billing/preflight')) return response(preflight)
+    if (url.endsWith('/workspaces/ws_123/wallet/balance')) return response(wallet)
+    throw new Error(`unexpected URL ${url}`)
+  }
+  let seen = []
+  const recordedFetch = async (url, init) => {
+    seen.push({ url, headers: init.headers, redirect: init.redirect })
+    return successFetch(url, init)
+  }
+  const success = await hostTest.fetchOpenDesignQuota({
+    readCredential: read({ OPENDESIGN_CONTROL_KEY: 'vela_ctrl_live' }),
+    fetch: recordedFetch,
+  })
+  assert.equal(success.windowsError, null)
+  assert.equal(success.balanceError, null)
+  assert.equal(success.windows.fiveHour.percent, 20)
+  assert.equal(success.windows.weekly.percent, 2.468)
+  assert.equal(success.balance.wallets[0].balance, '12.34')
+  assert.equal(success.balanceSource, 'wallet')
+  assert.equal(seen.length, 3)
+  const scoped = seen.filter((call) => call.url.includes('/workspaces/ws_123/'))
+  assert.equal(scoped.length, 2)
+  for (const call of scoped) {
+    assert.equal(call.headers.authorization, 'Bearer vela_ctrl_live')
+    assert.equal(call.headers['x-vela-workspace-id'], 'ws_123')
+    assert.equal(call.redirect, 'error')
+  }
+
+  seen = []
+  const explicit = await hostTest.fetchOpenDesignQuota({
+    readCredential: read({ OPENDESIGN_CONTROL_KEY: 'vela_ctrl_live', OPENDESIGN_WORKSPACE_ID: 'ws_123' }),
+    fetch: async (url, init) => {
+      seen.push(url)
+      if (url.endsWith('/workspaces/ws_123/billing/preflight')) return response(preflight)
+      if (url.endsWith('/workspaces/ws_123/wallet/balance')) return response(wallet)
+      throw new Error(`unexpected URL ${url}`)
+    },
+  })
+  assert.equal(explicit.windowsError, null)
+  assert.equal(seen.some((url) => url.endsWith('/workspaces/current')), false)
+  assert.equal(seen.length, 2)
+
+  let deniedFetches = 0
+  const missing = await hostTest.fetchOpenDesignQuota({
+    readCredential: read({ OPEN_DESIGN_API_KEY: 'sk-amr-inference-only' }),
+    fetch: async () => { deniedFetches += 1; throw new Error('must not call upstream') },
+  })
+  assert.match(missing.windowsError, /OPENDESIGN_CONTROL_KEY/)
+  assert.match(missing.balanceError, /OPENDESIGN_CONTROL_KEY/)
+  assert.equal(missing.windows, null)
+  assert.equal(missing.balance, null)
+  assert.equal(deniedFetches, 0, 'the inference key is never sent to the control plane')
+
+  const wrongKey = await hostTest.fetchOpenDesignQuota({
+    readCredential: read({ OPENDESIGN_CONTROL_KEY: 'sk-amr-inference-only' }),
+    fetch: async () => { deniedFetches += 1; throw new Error('must not call upstream') },
+  })
+  assert.match(wrongKey.windowsError, /不是有效的控制密钥/)
+  assert.equal(deniedFetches, 0)
+
+  const partialUsage = await hostTest.fetchOpenDesignQuota({
+    readCredential: read({ OPENDESIGN_CONTROL_KEY: 'vela_ctrl_live', OPENDESIGN_WORKSPACE_ID: 'ws_123' }),
+    fetch: async (url) => {
+      if (url.endsWith('/billing/preflight')) return response({}, 500)
+      if (url.endsWith('/wallet/balance')) return response(wallet)
+      throw new Error(`unexpected URL ${url}`)
+    },
+  })
+  assert.equal(partialUsage.windows, null)
+  assert.match(partialUsage.windowsError, /HTTP 500/)
+  assert.equal(partialUsage.balance.wallets[0].balance, '12.34')
+  assert.equal(partialUsage.balanceError, null)
+
+  const partialWallet = await hostTest.fetchOpenDesignQuota({
+    readCredential: read({ OPENDESIGN_CONTROL_KEY: 'vela_ctrl_live', OPENDESIGN_WORKSPACE_ID: 'ws_123' }),
+    fetch: async (url) => {
+      if (url.endsWith('/billing/preflight')) return response({ ...preflight, balanceUsd: undefined })
+      if (url.endsWith('/wallet/balance')) return response({}, 503)
+      throw new Error(`unexpected URL ${url}`)
+    },
+  })
+  assert.equal(partialWallet.windows.fiveHour.percent, 20)
+  assert.equal(partialWallet.balance, null)
+  assert.match(partialWallet.balanceError, /HTTP 503/)
+
+  const fallbackBalance = await hostTest.fetchOpenDesignQuota({
+    readCredential: read({ OPENDESIGN_CONTROL_KEY: 'vela_ctrl_live', OPENDESIGN_WORKSPACE_ID: 'ws_123' }),
+    fetch: async (url) => {
+      if (url.endsWith('/billing/preflight')) return response(preflight)
+      if (url.endsWith('/wallet/balance')) return response({}, 503)
+      throw new Error(`unexpected URL ${url}`)
+    },
+  })
+  assert.equal(fallbackBalance.windows.fiveHour.percent, 20)
+  assert.equal(fallbackBalance.balance.wallets[0].balance, '12.34')
+  assert.equal(fallbackBalance.balanceError, null)
+  assert.equal(fallbackBalance.balanceSource, 'preflight')
+
+  const rejected = await hostTest.fetchOpenDesignQuota({
+    readCredential: read({ OPENDESIGN_CONTROL_KEY: 'vela_ctrl_live', OPENDESIGN_WORKSPACE_ID: 'ws_123' }),
+    fetch: async (url) => {
+      if (url.endsWith('/billing/preflight') || url.endsWith('/wallet/balance')) return response({}, 401)
+      throw new Error(`unexpected URL ${url}`)
+    },
+  })
+  assert.equal(rejected.windows, null)
+  assert.equal(rejected.balance, null)
+  assert.match(rejected.windowsError, /凭据被拒绝.*HTTP 401/)
+  assert.match(rejected.balanceError, /凭据被拒绝.*HTTP 401/)
+
+  const mismatch = await hostTest.fetchOpenDesignQuota({
+    readCredential: read({ OPENDESIGN_CONTROL_KEY: 'vela_ctrl_live', OPENDESIGN_WORKSPACE_ID: 'ws_123' }),
+    fetch: async (url) => {
+      if (url.endsWith('/billing/preflight')) return response(preflight)
+      if (url.endsWith('/wallet/balance')) return response({ ...wallet, workspaceMemberId: 'member_2' })
+      throw new Error(`unexpected URL ${url}`)
+    },
+  })
+  assert.equal(mismatch.windows, null)
+  assert.equal(mismatch.balance, null)
+  assert.match(mismatch.windowsError, /成员身份不一致/)
+
+  const noPlan = await hostTest.fetchOpenDesignQuota({
+    readCredential: read({ OPENDESIGN_CONTROL_KEY: 'vela_ctrl_live', OPENDESIGN_WORKSPACE_ID: 'ws_123' }),
+    fetch: async (url) => {
+      if (url.endsWith('/billing/preflight')) {
+        return response({ ...preflight, codingPlan: { eligible: false, windows: [] } })
+      }
+      if (url.endsWith('/wallet/balance')) return response(wallet)
+      throw new Error(`unexpected URL ${url}`)
+    },
+  })
+  assert.equal(noPlan.windows, null)
+  assert.match(noPlan.windowsError, /没有生效/)
+  assert.equal(noPlan.balance.wallets[0].balance, '12.34')
+  assert.equal(noPlan.balanceError, null)
+
+  const badJson = await hostTest.fetchOpenDesignQuota({
+    readCredential: read({ OPENDESIGN_CONTROL_KEY: 'vela_ctrl_live', OPENDESIGN_WORKSPACE_ID: 'ws_123' }),
+    fetch: async (url) => {
+      if (url.endsWith('/billing/preflight')) {
+        return { ok: true, status: 200, async json() { throw new SyntaxError('bad json') } }
+      }
+      if (url.endsWith('/wallet/balance')) return response(wallet)
+      throw new Error(`unexpected URL ${url}`)
+    },
+  })
+  assert.equal(badJson.windows, null)
+  assert.match(badJson.windowsError, /返回不是 JSON/)
+  assert.equal(badJson.balance.wallets[0].balance, '12.34')
+}
+
+{
+  const calls = []
+  const result = await hostTest.quotaSummary(4242, true, {
+    sources: [{ id: 'open-design', name: 'Open Design' }],
+    windowsFor: async () => { throw new Error('OpenDesign must use its combined loader') },
+    balanceFor: async () => { throw new Error('OpenDesign must not use the DeepSeek account balance loader') },
+    openDesignFor: async (now, fresh, since) => {
+      calls.push({ now, fresh, since })
+      return {
+        windows: { fiveHour: { percent: 20 }, weekly: { percent: 2.468 } },
+        windowsError: null,
+        balance: { kind: 'wallet', wallets: [{ currency: 'USD', balance: '12.34' }], bonusWallets: [] },
+        balanceError: null,
+      }
+    },
+  }, 4000)
+  assert.deepEqual(calls, [{ now: 4242, fresh: true, since: 4000 }])
+  assert.equal(result.providers.length, 1)
+  const provider = result.providers[0]
+  assert.equal(provider.id, 'open-design')
+  assert.equal(provider.name, 'Open Design')
+  assert.equal(provider.windows.fiveHour.percent, 20)
+  assert.equal(provider.windows.weekly.percent, 2.468)
+  assert.equal(Object.hasOwn(provider.windows, 'monthly'), false)
+  assert.equal(provider.balance.kind, 'wallet')
+  assert.equal(provider.balance.wallets[0].balance, '12.34')
+  assert.equal(provider.windowsError, null)
+  assert.equal(provider.balanceError, null)
+}
+
+{
+  const previousKey = process.env.OPENDESIGN_CONTROL_KEY
+  const previousWorkspace = process.env.OPENDESIGN_WORKSPACE_ID
+  const previousFetch = globalThis.fetch
+  let loads = 0
+  const preflight = {
+    workspaceId: 'ws_cache',
+    workspaceMemberId: 'member_cache',
+    codingPlan: {
+      eligible: true,
+      windows: [{
+        policyId: 'policy_five',
+        durationSeconds: 18000,
+        usedCredits: '1000',
+        remainingCredits: '4000',
+        limitCredits: '5000',
+        resetsAt: '2026-12-24T20:00:00.000Z',
+      }],
+    },
+  }
+  const wallet = {
+    billingScopeVersion: 2,
+    workspaceId: 'ws_cache',
+    workspaceMemberId: 'member_cache',
+    balanceUsd: '0.50',
+  }
+  try {
+    process.env.OPENDESIGN_CONTROL_KEY = 'vela_ctrl_cache'
+    delete process.env.OPENDESIGN_WORKSPACE_ID
+    globalThis.fetch = async (url) => {
+      loads += 1
+      if (url.endsWith('/workspaces/current')) return response({ activeWorkspaceId: 'ws_cache' })
+      if (url.endsWith('/workspaces/ws_cache/billing/preflight')) return response(preflight)
+      if (url.endsWith('/workspaces/ws_cache/wallet/balance')) return response(wallet)
+      throw new Error(`unexpected URL ${url}`)
+    }
+    const started = 1_000_000
+    const first = await hostTest.openDesignQuota(started, false, started)
+    assert.equal(first.windows.fiveHour.percent, 20)
+    assert.equal(first.balance.wallets[0].balance, '0.50')
+    assert.equal(loads, 3)
+    await hostTest.openDesignQuota(started + 59_999, false, started + 59_999)
+    assert.equal(loads, 3, '60-second host cache is reused')
+    const fresh = await hostTest.openDesignQuota(started + 60_000, true, started + 60_000)
+    assert.equal(loads, 6, 'fresh=1 bypasses the cache once')
+    assert.equal(fresh.balance.kind, 'wallet')
+  } finally {
+    if (previousKey === undefined) delete process.env.OPENDESIGN_CONTROL_KEY
+    else process.env.OPENDESIGN_CONTROL_KEY = previousKey
+    if (previousWorkspace === undefined) delete process.env.OPENDESIGN_WORKSPACE_ID
+    else process.env.OPENDESIGN_WORKSPACE_ID = previousWorkspace
+    globalThis.fetch = previousFetch
+  }
+}
+
 console.log('quota-watch tests: PASS')

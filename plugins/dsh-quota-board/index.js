@@ -29,6 +29,9 @@ const SEVEN_DAYS = 7 * 24 * 60 * 60 * 1000
 const REMOTE_TTL = 60 * 1000
 const FRESH_MIN_INTERVAL_MS = 1000
 const REMOTE_TIMEOUT = 6000
+const OPENDESIGN_API = 'https://amr-api.open-design.ai/api/v1'
+const OPENDESIGN_FIVE_HOURS_SECONDS = 5 * 60 * 60
+const OPENDESIGN_WEEK_SECONDS = 7 * 24 * 60 * 60
 
 /** Display facts for the providers this profile routes through. */
 const PROVIDERS = {
@@ -37,6 +40,7 @@ const PROVIDERS = {
   volcengine: { name: '火山引擎 Ark', auth: 'Agent 套餐' },
   'opencode-go': { name: 'OpenCode Go', auth: '订阅' },
   'commandcode-goat': { name: 'Command Code GOAT', auth: '订阅' },
+  'open-design': { name: 'Open Design', auth: 'Coding Plan / 钱包' },
 }
 
 const COMMANDCODE_API = 'https://api.commandcode.ai'
@@ -401,6 +405,242 @@ async function fetchOpenCodeUsage() {
   return { error: null, windows }
 }
 
+/* ------------------------------------------------------------------ */
+/* Open Design: Coding Plan windows + USD wallet                       */
+/* ------------------------------------------------------------------ */
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function openDesignId(value) {
+  if (typeof value !== 'string') return null
+  const id = value.trim()
+  return /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(id) ? id : null
+}
+
+function openDesignControlKey(value) {
+  if (typeof value !== 'string') return null
+  const key = value.trim().replace(/^Bearer\s+/i, '')
+  if (!key || /\s/.test(key) || /^sk-amr-/i.test(key)) return null
+  return key
+}
+
+function openDesignWalletBalance(raw) {
+  const text = typeof raw === 'string'
+    ? raw
+    : typeof raw === 'number' && Number.isFinite(raw) ? String(raw) : ''
+  if (!/^\d{1,12}(?:\.\d{1,12})?$/.test(text)) return null
+  return {
+    kind: 'wallet',
+    wallets: [{ currency: 'USD', balance: text }],
+    bonusWallets: [],
+  }
+}
+
+function parseOpenDesignPreflight(payload, workspaceId) {
+  if (!isPlainObject(payload)) return null
+  const nested = isPlainObject(payload.codingPlan)
+  const plan = nested ? payload.codingPlan : payload
+  if (payload.workspaceId !== undefined && payload.workspaceId !== workspaceId) return null
+  if (nested && plan.workspaceId !== undefined && plan.workspaceId !== workspaceId) return null
+  const members = [payload.workspaceMemberId, nested ? plan.workspaceMemberId : undefined]
+    .filter((value) => value !== undefined)
+  if (members.some((value) => openDesignId(value) === null)) return null
+  if (members.length === 2 && members[0] !== members[1]) return null
+  if (typeof plan.eligible !== 'boolean' || !Array.isArray(plan.windows) || plan.windows.length > 32) return null
+  const windows = {}
+  const seenPolicies = new Set()
+  for (const row of plan.windows) {
+    if (!isPlainObject(row) || typeof row.policyId !== 'string' || row.policyId.length === 0
+      || seenPolicies.has(row.policyId) || !Number.isSafeInteger(row.durationSeconds) || row.durationSeconds <= 0) return null
+    seenPolicies.add(row.policyId)
+    if (!['usedCredits', 'remainingCredits', 'limitCredits']
+      .every((key) => typeof row[key] === 'string' && /^\d{1,80}$/.test(row[key]))) return null
+    let used
+    let remaining
+    let limit
+    try {
+      used = BigInt(row.usedCredits)
+      remaining = BigInt(row.remainingCredits)
+      limit = BigInt(row.limitCredits)
+    } catch {
+      return null
+    }
+    if (limit <= 0n || remaining > limit || remaining !== (used >= limit ? 0n : limit - used)) return null
+    let resetsAt = null
+    if (row.resetsAt !== null && row.resetsAt !== undefined) {
+      resetsAt = timestampMs(row.resetsAt)
+      if (resetsAt === null) return null
+    }
+    const key = row.durationSeconds === OPENDESIGN_FIVE_HOURS_SECONDS
+      ? 'fiveHour'
+      : row.durationSeconds === OPENDESIGN_WEEK_SECONDS ? 'weekly' : null
+    if (key === null) continue
+    if (Object.hasOwn(windows, key)) return null
+    const capped = used > limit ? limit : used
+    windows[key] = {
+      percent: Number((capped * 100000n) / limit) / 1000,
+      status: used >= limit ? 'exhausted' : null,
+      resetsAt,
+    }
+  }
+  if (plan.eligible && Object.keys(windows).length === 0) return null
+  if (!plan.eligible && plan.windows.length > 0) return null
+  return {
+    eligible: plan.eligible,
+    // Keep both keys even when one window is absent, so the UI shows its card
+    // as "no data" instead of silently hiding a missing weekly / 5-hour limit.
+    windows: plan.eligible ? { fiveHour: windows.fiveHour ?? null, weekly: windows.weekly ?? null } : null,
+    memberId: members.length > 0 ? members[0] : null,
+    balance: openDesignWalletBalance(payload.balanceUsd),
+  }
+}
+
+function parseOpenDesignWallet(payload, workspaceId) {
+  if (!isPlainObject(payload) || payload.billingScopeVersion !== 2
+    || payload.workspaceId !== workspaceId || openDesignId(payload.workspaceMemberId) === null) return null
+  const balance = openDesignWalletBalance(payload.balanceUsd)
+  if (!balance) return null
+  return { balance, memberId: payload.workspaceMemberId }
+}
+
+function openDesignFailure(message) {
+  return {
+    windows: null,
+    windowsError: message,
+    balance: null,
+    balanceError: message,
+    balanceSource: null,
+  }
+}
+
+async function fetchOpenDesignQuota(options = {}) {
+  const read = typeof options.readCredential === 'function' ? options.readCredential : readCredential
+  const fetchImpl = typeof options.fetch === 'function' ? options.fetch : fetch
+  let rawKey
+  try {
+    rawKey = await read('OPENDESIGN_CONTROL_KEY')
+  } catch {
+    return openDesignFailure('读取 OpenDesign 控制密钥失败')
+  }
+  if (!rawKey) {
+    return openDesignFailure('未配置 OPENDESIGN_CONTROL_KEY（推理 API 密钥不能查询额度）')
+  }
+  const controlKey = openDesignControlKey(rawKey)
+  if (!controlKey) {
+    return openDesignFailure('OPENDESIGN_CONTROL_KEY 不是有效的控制密钥（推理 API 密钥不能查询额度）')
+  }
+  let configuredWorkspace
+  try {
+    configuredWorkspace = await read('OPENDESIGN_WORKSPACE_ID')
+  } catch {
+    return openDesignFailure('读取 OpenDesign 工作区配置失败')
+  }
+  let workspace = null
+  if (typeof configuredWorkspace === 'string' && configuredWorkspace.trim().length > 0) {
+    workspace = openDesignId(configuredWorkspace)
+    if (!workspace) return openDesignFailure('OPENDESIGN_WORKSPACE_ID 格式无效')
+  }
+  try {
+    return await withTimeout((async () => {
+      const auth = { accept: 'application/json', authorization: `Bearer ${controlKey}` }
+      const get = async (path, extra = {}) => {
+        let response
+        try {
+          response = await fetchImpl(`${OPENDESIGN_API}${path}`, {
+            headers: { ...auth, ...extra },
+            redirect: 'error',
+            signal: AbortSignal.timeout(REMOTE_TIMEOUT),
+          })
+        } catch {
+          return { ok: false, error: '网络错误或超时' }
+        }
+        if (!response.ok) return { ok: false, status: response.status, error: `HTTP ${response.status}` }
+        try {
+          return { ok: true, value: await response.json() }
+        } catch {
+          return { ok: false, error: '返回不是 JSON' }
+        }
+      }
+      if (!workspace) {
+        const current = await get('/workspaces/current')
+        if (!current.ok) {
+          return openDesignFailure(`读取 OpenDesign 工作区失败：${current.error}`)
+        }
+        const active = isPlainObject(current.value) ? current.value.activeWorkspaceId : null
+        const fallback = isPlainObject(current.value) ? current.value.workspaceId : null
+        workspace = openDesignId(active) || openDesignId(fallback)
+        if (!workspace) return openDesignFailure('未取得 OpenDesign 当前工作区 ID')
+      }
+      const scope = { 'x-vela-workspace-id': workspace }
+      const scoped = `/workspaces/${encodeURIComponent(workspace)}`
+      const [usageRead, walletRead] = await Promise.all([
+        get(`${scoped}/billing/preflight`, scope),
+        get(`${scoped}/wallet/balance`, scope),
+      ])
+      let windows = null
+      let windowsError = null
+      let usageMember = null
+      let preflightBalance = null
+      if (!usageRead.ok) {
+        windowsError = usageRead.status === 401 || usageRead.status === 403
+          ? `OpenDesign 凭据被拒绝：${usageRead.error}`
+          : `OpenDesign 额度查询失败：${usageRead.error}`
+      } else {
+        const parsed = parseOpenDesignPreflight(usageRead.value, workspace)
+        if (!parsed) {
+          windowsError = 'OpenDesign 返回结构无法识别'
+        } else {
+          usageMember = parsed.memberId
+          preflightBalance = parsed.balance
+          if (!parsed.eligible) {
+            windowsError = '当前工作区没有生效的 OpenDesign 套餐订阅'
+          } else {
+            windows = parsed.windows
+          }
+        }
+      }
+      let balance = null
+      let balanceError = null
+      let balanceSource = null
+      if (!walletRead.ok) {
+        balanceError = walletRead.status === 401 || walletRead.status === 403
+          ? `OpenDesign 凭据被拒绝：${walletRead.error}`
+          : `OpenDesign 钱包查询失败：${walletRead.error}`
+      } else {
+        const parsed = parseOpenDesignWallet(walletRead.value, workspace)
+        if (!parsed) {
+          balanceError = 'OpenDesign 钱包返回结构无法识别'
+        } else if (usageMember !== null && parsed.memberId !== usageMember) {
+          return openDesignFailure('OpenDesign 钱包与额度的成员身份不一致')
+        } else {
+          balance = parsed.balance
+          balanceSource = 'wallet'
+        }
+      }
+      if (balance === null && preflightBalance !== null) {
+        balance = preflightBalance
+        balanceError = null
+        balanceSource = 'preflight'
+      }
+      return { windows, windowsError, balance, balanceError, balanceSource }
+    })(), REMOTE_TIMEOUT, 'OpenDesign 用量查询超时')
+  } catch (error) {
+    return openDesignFailure(String((error && error.message) || error))
+  }
+}
+
+async function openDesignQuota(now, fresh = false, since = now) {
+  return cachedRemote(remoteCache, remoteInFlight, 'open-design', now, fresh, async () => {
+    try {
+      return await fetchOpenDesignQuota()
+    } catch (error) {
+      return openDesignFailure(String((error && error.message) || error))
+    }
+  }, since)
+}
+
 /* Volcengine control-plane V4 HMAC-SHA256 signature. */
 function sha256Hex(text) {
   return createHash('sha256').update(text).digest('hex')
@@ -566,6 +806,10 @@ const remoteCache = new Map()
 const remoteInFlight = new Map()
 
 async function providerWindows(id, now, fresh = false, since = now) {
+  if (id === 'open-design') {
+    const result = await openDesignQuota(now, fresh, since)
+    return { error: result.windowsError, windows: result.windows }
+  }
   const fetcher = id === 'opencode-go'
     ? fetchOpenCodeUsage
     : id === 'commandcode-goat'
@@ -803,12 +1047,20 @@ async function quotaSummary(now = Date.now(), fresh = false, loaders = {}, since
   const sources = Array.isArray(loaders.sources) ? selectQuotaProviders(loaders.sources) : activeQuotaProviders()
   const windowsFor = loaders.windowsFor || providerWindows
   const balanceFor = loaders.balanceFor || deepseekBalance
+  const openDesignFor = typeof loaders.openDesignFor === 'function' ? loaders.openDesignFor : openDesignQuota
   const providers = await Promise.all(sources.map(async (provider) => {
     const id = provider.id
     let usage = { error: null, windows: null }
     let balance = null
-    if (id === 'deepseek-account') balance = await balanceFor(now, fresh, since)
-    else usage = await windowsFor(id, now, fresh, since)
+    if (id === 'open-design') {
+      const combined = (await openDesignFor(now, fresh, since)) || {}
+      usage = { error: combined.windowsError ?? null, windows: combined.windows ?? null }
+      balance = { error: combined.balanceError ?? null, balance: combined.balance ?? null }
+    } else if (id === 'deepseek-account') {
+      balance = await balanceFor(now, fresh, since)
+    } else {
+      usage = await windowsFor(id, now, fresh, since)
+    }
     const known = PROVIDERS[id]
     return {
       id,
@@ -954,6 +1206,11 @@ export const __test = {
   commandCodeAllowance,
   commandCodeWindow,
   commandCodeWindows,
+  parseOpenDesignPreflight,
+  parseOpenDesignWallet,
+  fetchOpenDesignQuota,
+  openDesignQuota,
+  openDesignControlKey,
   tokenUsageSummary,
   tokenTotalOfUsage: (usage) => usage && (usage.totalTokens
     || (usage.inputTokens || 0) + (usage.outputTokens || 0) + (usage.cacheReadTokens || 0)),

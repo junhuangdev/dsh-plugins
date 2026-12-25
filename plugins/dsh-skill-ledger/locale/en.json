@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Skill ledger",
+    "description": "A read-only ledger of the skills DSH can see: recent use, the full skill list, task-based search, maintenance clues, and DSH checkup records."
+  },
+  "panel": "Skill ledger"
+}

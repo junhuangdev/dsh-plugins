@@ -1,0 +1,54 @@
+{
+  "name": "dsh-skill-ledger",
+  "version": "0.2.1",
+  "description": "Skill 台账：把 DeepSeek Harness 使用和管理 skill 的过程，变成一本可核对、可追问的账。目录、使用、改动与 DSH 体检记录都在这里。",
+  "type": "module",
+  "main": "./index.js",
+  "dependencies": {
+    "zod": "^4.4.3"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "lib/data.js",
+    "lib/live.js",
+    "lib/usage.js",
+    "lib/annotations.js",
+    "client.js",
+    "cordis.patch.yml",
+    "README.md",
+    "docs/DETAIL.md",
+    "docs/CHECKUP.md",
+    "locale/*.json",
+    "icon.svg",
+    "scripts/checkup.mjs"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar"
+      ]
+    }
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/junhuangdev/dsh-plugins.git",
+    "directory": "plugins/dsh-skill-ledger"
+  },
+  "homepage": "https://github.com/junhuangdev/dsh-plugins/tree/main/plugins/dsh-skill-ledger#readme"
+}

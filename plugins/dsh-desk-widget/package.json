@@ -1,0 +1,55 @@
+{
+  "name": "dsh-desk-widget",
+  "version": "0.3.0",
+  "type": "module",
+  "description": "DSH 桌面精灵：常驻桌面的状态精灵与状态胶囊，在任务完成、等你确认或出错时发送桌面通知，点击回到对应会话。",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "lib",
+    "test",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "LICENSE",
+    "NOTICE.md",
+    "PROMPT_INSTALL.md",
+    "PROMPT_REMAKE.md",
+    "native"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs && npm run test:native",
+    "test:native": "bash native/test-layout.sh",
+    "build:native": "bash native/build.sh"
+  },
+  "engines": {
+    "dsh": "^0.4.0-rc.1"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-workspace"
+      ]
+    }
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/junhuangdev/dsh-plugins.git",
+    "directory": "plugins/dsh-desk-widget"
+  },
+  "homepage": "https://github.com/junhuangdev/dsh-plugins/tree/main/plugins/dsh-desk-widget#readme"
+}

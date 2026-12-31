@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "DSH desktop sprite",
+    "description": "A floating Q-version companion for DeepSeek Harness that shows sessions awaiting your confirmation, newly finished, running, and already seen, then brings you back to that exact conversation."
+  }
+}

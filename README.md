@@ -9,6 +9,7 @@ Jun 的 DeepSeek Harness（DSH）开源插件合集。每个插件放在独立�
 | [dsh-quota-board](plugins/dsh-quota-board/README.md) | 输入框上方的当前服务商读数：额度型看已用，余额型看充值 / 赠金；展开看窗口、余额与本机 Token 累计，可手动查看别家 | 首批 | 0.6.0 |
 | [dsh-sync](plugins/dsh-sync/README.md) | 把当前 DSH profile 的插件与设置同步到你自己的私有 Git 仓库：状态、待提交清单、手动同步与只读检查远端 | 第二批 | 0.3.1 |
 | [dsh-skill-ledger](plugins/dsh-skill-ledger/README.md) | Skill 台账：DSH 的 skill 目录、使用与改动，留下可核对的账 | 第三批 | 0.2.1 |
+| [dsh-desk-widget](plugins/dsh-desk-widget/README.md) | DSH 桌面精灵：常驻桌面的状态精灵与状态胶囊，任务完成、等你确认或出错时通知，点回对应会话 | 第四批 | 0.3.0 |
 
 ## 安装一个插件
 
@@ -24,4 +25,4 @@ https://github.com/junhuangdev/dsh-plugins/tree/main/plugins/dsh-quota-board
 
 ## 许可证
 
-根目录、`dsh-quota-board` 与 `dsh-sync` 采用 MIT；以后加入的插件以各自目录中的 `LICENSE` 为准。
+根目录与各插件代码采用 MIT；以后加入的插件以各自目录中的 `LICENSE` 为准。`dsh-desk-widget` 的角色素材另按 `native/assets/LICENSE.txt` 中的「大肥鱼项目署名许可 1.0」分发，详见该插件 README 与 `NOTICE.md`。

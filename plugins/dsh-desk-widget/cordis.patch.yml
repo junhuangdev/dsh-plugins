@@ -1,0 +1,4 @@
+- insert:
+    - id: dsh-desk-widget
+      name: dsh-desk-widget
+      disabled: false
